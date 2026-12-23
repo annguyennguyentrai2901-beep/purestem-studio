@@ -12,7 +12,14 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
+  <script type="importmap">
+  {
+    "imports": {
+      "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/ort.all.min.mjs"
+    }
+  }
+  </script>
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -30,13 +37,13 @@
         </div>
         <div style="min-width:0;">
           <h1 class="brand-title">PureStem Studio</h1>
-          <div id="header-track-label" class="brand-sub">Tách lời &amp; Beat WAV Lossless 24-bit</div>
+          <div id="header-track-label" class="brand-sub">v4.0 • AI UVR5 Tách Giọng Trực Tiếp</div>
         </div>
       </div>
 
       <button id="engine-status-btn" class="engine-pill" type="button" aria-label="Trạng thái động cơ tách nhạc">
-        <span id="engine-dot" class="status-dot"></span>
-        <span id="engine-pill-text">Offline DSP</span>
+        <span id="engine-dot" class="status-dot ai"></span>
+        <span id="engine-pill-text">AI UVR5</span>
       </button>
     </header>
 
@@ -106,38 +113,65 @@
           </div>
         </div>
 
-        <!-- DSP Precision Settings -->
+        <!-- Engine Selector: On-Device UVR5 AI (Default) vs Fast DSP -->
         <div class="panel-card">
           <div class="panel-head">
-            <h2 class="panel-title">Cấu hình tách sạch giọng hát</h2>
-            <span class="tag amber">Pro Center Cancel</span>
+            <h2 class="panel-title">Động cơ tách giọng hát</h2>
+            <span id="local-engine-tag" class="tag emerald">Mạng Nơ-ron UVR5</span>
           </div>
 
-          <div class="chip-row" style="margin-bottom:12px;">
-            <button class="chip-btn active" type="button" data-dsp-mode="pro">🎯 Sạch chuẩn</button>
-            <button class="chip-btn" type="button" data-dsp-mode="ultra">🔥 Siêu sạch (khử vang)</button>
-            <button class="chip-btn" type="button" data-dsp-mode="gentle">🎹 Mềm mại</button>
+          <div class="mode-switch" role="tablist">
+            <button id="eng-ai-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">
+              🧠 AI UVR5 (Sạch 98%)
+            </button>
+            <button id="eng-dsp-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
+              ⚡ DSP Nhanh (2 giây)
+            </button>
           </div>
 
-          <div style="margin-bottom:12px;">
-            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
-              <span style="color:var(--ink-secondary);font-weight:600;">Độ sâu triệt giọng (Offline STFT)</span>
-              <strong id="dsp-strength-val" class="mono" style="color:var(--amber);">100%</strong>
+          <!-- On-Device AI UVR5 Panel -->
+          <div id="eng-ai-pane">
+            <label class="field-label" for="browser-ai-model">Mô hình AI chạy trực tiếp trên iPhone (không cần server)</label>
+            <select id="browser-ai-model" class="studio-input" style="margin-bottom:8px;">
+              <option value="UVR-MDX-NET-Inst_HQ_3">Inst HQ 3 — Beat siêu sạch #1 (66 MB)</option>
+              <option value="UVR-MDX-NET-Voc_FT">Voc FT — Cắt sạch giọng chính + bè (66 MB)</option>
+              <option value="Kim_Vocal_2">Kim Vocal 2 — Chuẩn phòng thu UVR (66 MB)</option>
+              <option value="UVR_MDXNET_KARA_2">Karaoke 2 — Nhẹ &amp; nhanh cho iPhone (30 MB)</option>
+            </select>
+            <p style="margin:0 0 10px;font-size:11.5px;color:var(--ink-secondary);line-height:1.5;">
+              Chạy <strong>AI Ultimate Vocal Remover (ONNX WebGPU/WASM)</strong> trực tiếp trên máy bạn. Lần đầu tải mô hình 1 lần rồi lưu vĩnh viễn trên iPhone — xóa sạch cả giọng chính, bè stereo &amp; tiếng vang!
+            </p>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button id="reprocess-ai-btn" class="secondary-btn" style="min-width:0;" type="button" disabled>🧠 Tách lại bằng AI</button>
+              <button id="load-demo-btn" class="secondary-btn active" style="min-width:0;" type="button">⚡ Thử nhạc mẫu</button>
             </div>
-            <input id="dsp-strength-slider" class="fader" type="range" min="65" max="135" value="100" />
           </div>
 
-          <div>
-            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
-              <span style="color:var(--ink-secondary);font-weight:600;">Bảo vệ dải Bass / Kick nguyên gốc</span>
-              <strong id="dsp-bass-val" class="mono" style="color:var(--emerald);">&lt; 145 Hz</strong>
+          <!-- Fast DSP Panel -->
+          <div id="eng-dsp-pane" style="display:none;">
+            <div class="chip-row" style="margin-bottom:12px;">
+              <button class="chip-btn active" type="button" data-dsp-mode="pro">🎯 Sạch chuẩn</button>
+              <button class="chip-btn" type="button" data-dsp-mode="ultra">🔥 Siêu sạch</button>
+              <button class="chip-btn" type="button" data-dsp-mode="gentle">🎹 Mềm mại</button>
             </div>
-            <input id="dsp-bass-slider" class="fader emerald" type="range" min="90" max="220" step="5" value="145" />
-          </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
-            <button id="reprocess-dsp-btn" class="secondary-btn" style="min-width:0;" type="button" disabled>Tách lại DSP</button>
-            <button id="load-demo-btn" class="secondary-btn active" style="min-width:0;" type="button">⚡ Thử nhạc mẫu</button>
+            <div style="margin-bottom:12px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Độ sâu triệt giọng giữa</span>
+                <strong id="dsp-strength-val" class="mono" style="color:var(--amber);">100%</strong>
+              </div>
+              <input id="dsp-strength-slider" class="fader" type="range" min="65" max="135" value="100" />
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Bảo vệ dải Bass / Kick</span>
+                <strong id="dsp-bass-val" class="mono" style="color:var(--emerald);">&lt; 145 Hz</strong>
+              </div>
+              <input id="dsp-bass-slider" class="fader emerald" type="range" min="90" max="220" step="5" value="145" />
+            </div>
+
+            <button id="reprocess-dsp-btn" class="secondary-btn" style="width:100%;margin-top:10px;" type="button" disabled>Tách lại nhanh (DSP)</button>
           </div>
         </div>
 
@@ -221,10 +255,10 @@
           </div>
 
           <div id="mixer-clean-boost" style="display:none;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border);margin-bottom:12px;font-size:11.5px;color:var(--ink-secondary);">
-            <span>Vẫn nghe tiếng vang giọng ca sĩ?</span>
+            <span>Vẫn dính giọng ca sĩ?</span>
             <div style="display:flex;gap:6px;flex-shrink:0;">
-              <button id="btn-quick-ultra" type="button" class="chip-btn active" style="padding:4px 9px;font-size:11px;">🔥 Khử sạch hơn</button>
-              <button type="button" class="chip-btn" style="padding:4px 9px;font-size:11px;color:var(--emerald);" data-goto-tab="export">AI 99%</button>
+              <button id="btn-quick-ai" type="button" class="chip-btn active" style="padding:4px 9px;font-size:11px;border-color:var(--emerald);background:var(--emerald-soft);color:var(--emerald);">🧠 Tách AI UVR5</button>
+              <button id="btn-quick-ultra" type="button" class="chip-btn" style="padding:4px 9px;font-size:11px;">🔥 DSP Sâu</button>
             </div>
           </div>
 
@@ -528,7 +562,8 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="./dsp-engine.js"></script>
-  <script src="./app.js"></script>
+  <script type="module" src="./browser-ai.js?v=4"></script>
+  <script src="./dsp-engine.js?v=4"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

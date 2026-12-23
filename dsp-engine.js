@@ -835,9 +835,63 @@ window.PureStemDSP = (function () {
     return createBufferFromPair(audioCtx, L, R, sr);
   }
 
+  /**
+   * Split an AI-separated clean Instrumental/Beat buffer into additive Bass (<155Hz),
+   * Drums/Air, and Other/Harmony stems so 4-stem mixer works seamlessly while
+   * (bass + drums + other === beatBuffer) bit-for-bit!
+   */
+  function splitBeatForMixer(audioCtx, beatBuffer, bassCutoffHz = 155) {
+    const { L, R, length, sampleRate } = ensureStereo(beatBuffer);
+    const basL = new Float32Array(length), basR = new Float32Array(length);
+    const othL = new Float32Array(length), othR = new Float32Array(length);
+    const drmL = new Float32Array(length), drmR = new Float32Array(length);
+
+    // Zero-phase forward-backward 1-pole lowpass for clean Bass separation (zero phase shift!)
+    const rc = 1 / (2 * Math.PI * bassCutoffHz);
+    const dt = 1 / sampleRate;
+    const a = dt / (rc + dt);
+
+    let yL = 0, yR = 0;
+    for (let i = 0; i < length; i++) {
+      yL += a * (L[i] - yL);
+      yR += a * (R[i] - yR);
+      basL[i] = yL;
+      basR[i] = yR;
+    }
+    yL = 0; yR = 0;
+    for (let i = length - 1; i >= 0; i--) {
+      yL += a * (basL[i] - yL);
+      yR += a * (basR[i] - yR);
+      basL[i] = yL;
+      basR[i] = yR;
+    }
+
+    // High-air / snare brightness (>5.5kHz) routed gently to drums; remainder to other
+    const rcHi = 1 / (2 * Math.PI * 5200);
+    const aHi = dt / (rcHi + dt);
+    let lpL = 0, lpR = 0;
+    for (let i = 0; i < length; i++) {
+      const remL = L[i] - basL[i];
+      const remR = R[i] - basR[i];
+      lpL += aHi * (remL - lpL);
+      lpR += aHi * (remR - lpR);
+      drmL[i] = remL - lpL;
+      drmR[i] = remR - lpR;
+      othL[i] = lpL;
+      othR[i] = lpR;
+    }
+
+    return {
+      bass: createBufferFromPair(audioCtx, basL, basR, sampleRate),
+      drums: createBufferFromPair(audioCtx, drmL, drmR, sampleRate),
+      other: createBufferFromPair(audioCtx, othL, othR, sampleRate)
+    };
+  }
+
   return {
     NOTE_NAMES,
     separateStemsOffline,
+    splitBeatForMixer,
     detectBPM,
     detectKey,
     transposeKey,

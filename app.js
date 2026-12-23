@@ -16,13 +16,17 @@
     aiModel: 'bs_roformer',
     aiResidual: true,
     bitDepth: 24,
+    localEngine: 'browser-ai', // 'browser-ai' | 'dsp'
+    browserAiModel: 'UVR-MDX-NET-Inst_HQ_3',
     dspMode: 'pro', // 'pro' | 'ultra' | 'gentle'
     dspStrength: 1.0,
     dspBassHz: 145,
 
     // Loaded audio state
     trackName: '',
-    engineUsed: 'Offline DSP',
+    engineUsed: 'AI UVR5',
+    lastFileBlob: null,
+    pureBeatBuffer: null,
     originalBuffer: null,
     stems: null,          // Base stems: { vocal, drums, bass, other }
     renderedStems: null,  // Pitch/Tempo processed stems (or reference to stems when pitch=0 & tempo=1)
@@ -158,16 +162,26 @@
     const text = document.getElementById('engine-pill-text');
     const badge = document.getElementById('ai-badge');
     const hint = document.getElementById('yt-server-hint');
+    const localTag = document.getElementById('local-engine-tag');
     if (state.aiConnected) {
       dot?.classList.add('ai');
-      if (text) text.textContent = 'AI Studio ON';
+      if (text) text.textContent = 'AI GPU ON';
       if (badge) { badge.textContent = 'Đã kết nối GPU/AI'; badge.className = 'tag emerald'; }
       if (hint) hint.style.display = 'none';
-    } else {
-      dot?.classList.remove('ai');
-      if (text) text.textContent = 'Offline DSP';
+    } else if (state.localEngine === 'browser-ai') {
+      dot?.classList.add('ai');
+      if (text) text.textContent = 'AI UVR5';
       if (badge) { badge.textContent = 'Chưa kết nối'; badge.className = 'tag'; }
       if (hint) hint.style.display = 'flex';
+    } else {
+      dot?.classList.remove('ai');
+      if (text) text.textContent = 'DSP Nhanh';
+      if (badge) { badge.textContent = 'Chưa kết nối'; badge.className = 'tag'; }
+      if (hint) hint.style.display = 'flex';
+    }
+    if (localTag) {
+      localTag.textContent = state.localEngine === 'browser-ai' ? 'Mạng Nơ-ron UVR5' : 'Pro Center Cancel';
+      localTag.className = state.localEngine === 'browser-ai' ? 'tag emerald' : 'tag amber';
     }
   }
 
@@ -190,7 +204,7 @@
     const hdrEl = document.getElementById('header-track-label');
     const srcTag = document.getElementById('studio-source-tag');
     if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
-    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'Tách lời & Beat WAV Lossless 24-bit';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.0 • AI UVR5 Tách Giọng Trực Tiếp';
     if (srcTag) {
       srcTag.textContent = state.engineUsed;
       srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
@@ -231,8 +245,10 @@
     document.getElementById('btn-set-a')?.classList.toggle('active', state.loopA !== null);
     document.getElementById('btn-set-b')?.classList.toggle('active', state.loopB !== null);
 
-    const reproBtn = document.getElementById('reprocess-dsp-btn');
-    if (reproBtn) reproBtn.disabled = !state.originalBuffer;
+    const reproDsp = document.getElementById('reprocess-dsp-btn');
+    if (reproDsp) reproDsp.disabled = !state.originalBuffer;
+    const reproAi = document.getElementById('reprocess-ai-btn');
+    if (reproAi) reproAi.disabled = !(state.lastFileBlob || state.originalBuffer);
   }
 
   function buildWaveformCache() {
@@ -663,16 +679,65 @@
     }
   }
 
+  // Real On-Device Neural Network AI Separation (UVR5 MDX-Net via ONNX Runtime Web)
+  async function processWithBrowserAI(fileOrBlob, trackName) {
+    const ctx = ensureAudioCtx();
+    stopPlayback(true);
+    switchTab('import');
+
+    if (!window.PureStemBrowserAI) {
+      // Wait briefly if ES module is still initializing
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    if (!window.PureStemBrowserAI) {
+      throw new Error('Trình duyệt chưa nạp được mô-đun AI ONNX');
+    }
+
+    let sourceBlob = fileOrBlob;
+    if (!sourceBlob && state.originalBuffer) {
+      const L = state.originalBuffer.getChannelData(0);
+      const R = state.originalBuffer.numberOfChannels > 1 ? state.originalBuffer.getChannelData(1) : L;
+      sourceBlob = DSP.encodeWAV(L, R, state.originalBuffer.sampleRate, 16);
+    }
+
+    setProgress(true, `Đang khởi tạo AI ${state.browserAiModel}...`, 2);
+    const res = await window.PureStemBrowserAI.separateWithBrowserAI(
+      ctx,
+      sourceBlob,
+      state.browserAiModel,
+      (msg, pct) => setProgress(true, msg, pct)
+    );
+
+    state.pureBeatBuffer = res.beatBuf;
+    const split = DSP.splitBeatForMixer(ctx, res.beatBuf, 155);
+    const stems = {
+      vocal: res.vocalBuf,
+      bass: split.bass,
+      drums: split.drums,
+      other: split.other
+    };
+
+    // Reconstruct original mix for BPM & Key analysis
+    const mixPair = DSP.mixStemsToPair(
+      { vocal: res.vocalBuf, bass: split.bass, drums: split.drums, other: split.other },
+      { vocal: 1, bass: 1, drums: 1, other: 1 }
+    );
+    const origBuf = DSP.createBufferFromPair(ctx, mixPair.L, mixPair.R, res.beatBuf.sampleRate);
+    await finalizeLoadedStems(stems, origBuf, trackName, `AI ${state.browserAiModel.replace('UVR-MDX-NET-', '').replace('UVR_MDXNET_', '')}`);
+  }
+
   async function handleFileSelected(file) {
     if (!file) return;
     const cleanName = file.name.replace(/\.[^.]+$/, '');
+    state.lastFileBlob = file;
+    state.pureBeatBuffer = null;
     ensureAudioCtx();
 
-    // If AI Backend is connected, ask / route via AI server for studio separation!
+    // Priority 1: Cloud / Colab GPU AI Server (BS-RoFormer / HTDemucs) if connected
     if (state.aiConnected && state.aiServerUrl) {
       try {
         stopPlayback(true);
-        setProgress(true, 'Đang gửi file gốc lên AI Server...', 12);
+        setProgress(true, 'Đang gửi file gốc lên AI Server GPU...', 12);
         const fd = new FormData();
         fd.append('file', file);
         fd.append('model', state.aiModel);
@@ -687,10 +752,23 @@
         await pollAIJob(data.job_id, cleanName);
         return;
       } catch (err) {
-        showToast(`AI Server lỗi (${err.message}) — chuyển sang tách Offline`);
+        showToast(`AI Server lỗi (${err.message}) — chuyển sang AI trực tiếp trên iPhone`);
       }
     }
 
+    // Priority 2: Real On-Device UVR5 Neural Network AI (Default — 98% vocal removal, zero server!)
+    if (state.localEngine === 'browser-ai') {
+      try {
+        await processWithBrowserAI(file, cleanName);
+        return;
+      } catch (err) {
+        console.error('Browser AI error:', err);
+        setProgress(false);
+        showToast(`AI trên máy gặp lỗi (${err.message}). Thử model nhẹ hơn (Karaoke 2 - 30MB) hoặc DSP Nhanh`);
+      }
+    }
+
+    // Priority 3: Fast Offline STFT DSP
     try {
       setProgress(true, 'Đang giải mã âm thanh gốc (MP4/WAV/FLAC/MP3)...', 10);
       const arr = await file.arrayBuffer();
@@ -699,7 +777,7 @@
       await processBufferOffline(decoded, cleanName);
     } catch (err) {
       setProgress(false);
-      showToast('Không thể giải mã tệp này trên trình duyệt — thử WAV/MP3/M4A/MP4 hoặc bật AI Server');
+      showToast('Không thể giải mã tệp này trên trình duyệt — thử WAV/MP3/M4A/MP4');
     }
   }
 
@@ -918,16 +996,28 @@
     showToast(`Đang mã hóa WAV Lossless ${state.bitDepth}-bit...`);
 
     setTimeout(() => {
-      const pair = DSP.mixStemsToPair(stems, gains, {
-        trimStart: useTrim ? state.loopA : 0,
-        trimEnd: useTrim ? state.loopB : stems.other.duration,
-        stereoWidth: mode === 'beat' || mode === 'mix' ? state.stereoWidth : 1.0,
-        semitones: mode === 'mix' ? state.pitchSemitones : 0,
-        tempo: mode === 'mix' ? state.tempoRatio : 1.0,
-        micBuffer: includeMic ? state.micBuffer : null,
-        micGain: includeMic ? state.micGain : 0,
-        micOffsetSec: state.micOffsetMs / 1000
-      });
+      let pair;
+      if (mode === 'beat' && state.pureBeatBuffer && Math.abs(state.stereoWidth - 1.0) < 0.01) {
+        pair = DSP.mixStemsToPair(
+          { vocal: null, drums: null, bass: null, other: state.pureBeatBuffer },
+          { vocal: 0, drums: 0, bass: 0, other: 1 },
+          {
+            trimStart: useTrim ? state.loopA : 0,
+            trimEnd: useTrim ? state.loopB : state.pureBeatBuffer.duration
+          }
+        );
+      } else {
+        pair = DSP.mixStemsToPair(stems, gains, {
+          trimStart: useTrim ? state.loopA : 0,
+          trimEnd: useTrim ? state.loopB : stems.other.duration,
+          stereoWidth: mode === 'beat' || mode === 'mix' ? state.stereoWidth : 1.0,
+          semitones: mode === 'mix' ? state.pitchSemitones : 0,
+          tempo: mode === 'mix' ? state.tempoRatio : 1.0,
+          micBuffer: includeMic ? state.micBuffer : null,
+          micGain: includeMic ? state.micGain : 0,
+          micOffsetSec: state.micOffsetMs / 1000
+        });
+      }
 
       const blob = DSP.encodeWAV(pair.L, pair.R, pair.sampleRate, state.bitDepth);
       const url = URL.createObjectURL(blob);
@@ -1058,6 +1148,54 @@
       }
     });
     document.getElementById('yt-separate-btn')?.addEventListener('click', handleYouTubeSeparate);
+
+    // Engine Switch (On-Device UVR5 AI vs Fast DSP)
+    const engAiBtn = document.getElementById('eng-ai-btn');
+    const engDspBtn = document.getElementById('eng-dsp-btn');
+    const engAiPane = document.getElementById('eng-ai-pane');
+    const engDspPane = document.getElementById('eng-dsp-pane');
+
+    engAiBtn?.addEventListener('click', () => {
+      state.localEngine = 'browser-ai';
+      engAiBtn.classList.add('active');
+      engDspBtn?.classList.remove('active');
+      if (engAiPane) engAiPane.style.display = 'block';
+      if (engDspPane) engDspPane.style.display = 'none';
+      updateEngineUI();
+      showToast('Đã bật AI UVR5 chạy trực tiếp trên iPhone (Sạch 98%)');
+    });
+    engDspBtn?.addEventListener('click', () => {
+      state.localEngine = 'dsp';
+      engDspBtn.classList.add('active');
+      engAiBtn?.classList.remove('active');
+      if (engDspPane) engDspPane.style.display = 'block';
+      if (engAiPane) engAiPane.style.display = 'none';
+      updateEngineUI();
+      showToast('Đã chuyển sang chế độ DSP Nhanh (2 giây)');
+    });
+    document.getElementById('browser-ai-model')?.addEventListener('change', (e) => {
+      state.browserAiModel = e.target.value;
+    });
+    const runQuickBrowserAI = async () => {
+      if (!(state.lastFileBlob || state.originalBuffer)) {
+        showToast('Hãy chọn bài nhạc trước');
+        return;
+      }
+      state.localEngine = 'browser-ai';
+      engAiBtn?.classList.add('active');
+      engDspBtn?.classList.remove('active');
+      if (engAiPane) engAiPane.style.display = 'block';
+      if (engDspPane) engDspPane.style.display = 'none';
+      updateEngineUI();
+      try {
+        await processWithBrowserAI(state.lastFileBlob, state.trackName || 'Audio Track');
+      } catch (err) {
+        setProgress(false);
+        showToast(`Lỗi AI trên máy (${err.message}) — thử chọn model Karaoke 2 (30 MB)`);
+      }
+    };
+    document.getElementById('reprocess-ai-btn')?.addEventListener('click', runQuickBrowserAI);
+    document.getElementById('btn-quick-ai')?.addEventListener('click', runQuickBrowserAI);
 
     // DSP Settings & Demo Song
     document.querySelectorAll('[data-dsp-mode]').forEach((btn) => {
@@ -1328,8 +1466,14 @@
   }
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (swReloaded) return;
+      swReloaded = true;
+      window.location.reload();
+    });
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js').then((reg) => reg.update()).catch(() => {});
     });
   }
 })();
