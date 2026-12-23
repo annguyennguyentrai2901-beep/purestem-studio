@@ -109,8 +109,14 @@
         <!-- DSP Precision Settings -->
         <div class="panel-card">
           <div class="panel-head">
-            <h2 class="panel-title">Cấu hình tách nguyên bản</h2>
-            <span class="tag amber">Residual Mix</span>
+            <h2 class="panel-title">Cấu hình tách sạch giọng hát</h2>
+            <span class="tag amber">Pro Center Cancel</span>
+          </div>
+
+          <div class="chip-row" style="margin-bottom:12px;">
+            <button class="chip-btn active" type="button" data-dsp-mode="pro">🎯 Sạch chuẩn</button>
+            <button class="chip-btn" type="button" data-dsp-mode="ultra">🔥 Siêu sạch (khử vang)</button>
+            <button class="chip-btn" type="button" data-dsp-mode="gentle">🎹 Mềm mại</button>
           </div>
 
           <div style="margin-bottom:12px;">
@@ -124,9 +130,9 @@
           <div>
             <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
               <span style="color:var(--ink-secondary);font-weight:600;">Bảo vệ dải Bass / Kick nguyên gốc</span>
-              <strong id="dsp-bass-val" class="mono" style="color:var(--emerald);">&lt; 165 Hz</strong>
+              <strong id="dsp-bass-val" class="mono" style="color:var(--emerald);">&lt; 145 Hz</strong>
             </div>
-            <input id="dsp-bass-slider" class="fader emerald" type="range" min="90" max="240" step="5" value="165" />
+            <input id="dsp-bass-slider" class="fader emerald" type="range" min="90" max="220" step="5" value="145" />
           </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
@@ -207,11 +213,19 @@
             <button id="btn-reset-ab" type="button" style="font-size:11.5px;color:var(--amber);font-weight:700;">Xóa vùng A–B</button>
           </div>
 
-          <div class="chip-row" style="margin-bottom:12px;">
+          <div class="chip-row" style="margin-bottom:10px;">
             <button class="chip-btn active" type="button" data-preset="beat">🎹 Beat thuần</button>
             <button class="chip-btn" type="button" data-preset="karaoke">🎤 Giọng dẫn 18%</button>
             <button class="chip-btn" type="button" data-preset="vocal">🗣 Chỉ Vocal</button>
             <button class="chip-btn" type="button" data-preset="original">🎧 Nhạc gốc</button>
+          </div>
+
+          <div id="mixer-clean-boost" style="display:none;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border);margin-bottom:12px;font-size:11.5px;color:var(--ink-secondary);">
+            <span>Vẫn nghe tiếng vang giọng ca sĩ?</span>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button id="btn-quick-ultra" type="button" class="chip-btn active" style="padding:4px 9px;font-size:11px;">🔥 Khử sạch hơn</button>
+              <button type="button" class="chip-btn" style="padding:4px 9px;font-size:11px;color:var(--emerald);" data-goto-tab="export">AI 99%</button>
+            </div>
           </div>
 
           <!-- Vocal Fader -->
@@ -463,7 +477,8 @@
 
           <label class="field-label" for="ai-model-select">Mô hình AI tách nhạc</label>
           <select id="ai-model-select" class="studio-input" style="margin-bottom:10px;">
-            <option value="bs_roformer">BS-RoFormer (Sạch #1 cho Vocal / Beat)</option>
+            <option value="bs_roformer">BS-RoFormer (Sạch #1 • SDR 12.97 Vocal/Beat)</option>
+            <option value="bs_roformer_ultra">BS-RoFormer Ultra 2 Lớp (Tách Vocal + Khử Vang/Bè Tuyệt Đối)</option>
             <option value="htdemucs_ft">Meta HTDemucs v4 Fine-Tuned (4 kênh: Vocal/Drums/Bass/Other)</option>
             <option value="htdemucs_6s">Meta HTDemucs 6-Stem (+ Guitar &amp; Piano)</option>
           </select>

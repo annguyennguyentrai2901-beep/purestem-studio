@@ -16,8 +16,9 @@
     aiModel: 'bs_roformer',
     aiResidual: true,
     bitDepth: 24,
+    dspMode: 'pro', // 'pro' | 'ultra' | 'gentle'
     dspStrength: 1.0,
-    dspBassHz: 165,
+    dspBassHz: 145,
 
     // Loaded audio state
     trackName: '',
@@ -592,6 +593,8 @@
     buildWaveformCache();
     applyPreset('beat');
     updateMetadataUI();
+    const boostBar = document.getElementById('mixer-clean-boost');
+    if (boostBar) boostBar.style.display = engineLabel.includes('AI') ? 'none' : 'flex';
     setProgress(false);
     switchTab('studio');
     showToast(`Đã tách xong “${name}” (${state.bpm} BPM • ${state.keyObj.label})`);
@@ -601,16 +604,19 @@
   async function processBufferOffline(audioBuf, trackName) {
     const ctx = ensureAudioCtx();
     stopPlayback(true);
-    setProgress(true, 'Đang tách lời Lossless bằng STFT Spectral DSP...', 5);
+    const modeNames = { pro: 'Sạch chuẩn', ultra: 'Siêu sạch', gentle: 'Mềm mại' };
+    setProgress(true, `Đang tách sạch giọng hát (${modeNames[state.dspMode] || 'Pro'})...`, 5);
 
     const stems = await DSP.separateStemsOffline(
       ctx,
       audioBuf,
-      { vocalStrength: state.dspStrength, bassCutoffHz: state.dspBassHz },
-      (pct) => setProgress(true, 'Đang tách lời & giữ nguyên Bass/Stereo...', pct)
+      { mode: state.dspMode, vocalStrength: state.dspStrength, bassCutoffHz: state.dspBassHz },
+      (pct) => setProgress(true, 'Đang triệt giọng giữa & giữ nguyên Bass/Stereo...', pct)
     );
 
-    await finalizeLoadedStems(stems, audioBuf, trackName, 'Offline DSP');
+    await finalizeLoadedStems(stems, audioBuf, trackName, `Offline ${modeNames[state.dspMode] || 'Pro'}`);
+    const boostBar = document.getElementById('mixer-clean-boost');
+    if (boostBar) boostBar.style.display = 'flex';
   }
 
   // AI Backend Separation (File or YouTube URL)
@@ -1054,6 +1060,26 @@
     document.getElementById('yt-separate-btn')?.addEventListener('click', handleYouTubeSeparate);
 
     // DSP Settings & Demo Song
+    document.querySelectorAll('[data-dsp-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.dspMode = btn.dataset.dspMode;
+        document.querySelectorAll('[data-dsp-mode]').forEach((b) => b.classList.toggle('active', b.dataset.dspMode === state.dspMode));
+        if (state.originalBuffer && !state.engineUsed.includes('AI')) {
+          processBufferOffline(state.originalBuffer, state.trackName);
+        } else {
+          showToast(`Đã chọn chế độ tách: ${btn.textContent.trim()}`);
+        }
+      });
+    });
+    document.getElementById('btn-quick-ultra')?.addEventListener('click', () => {
+      if (!state.originalBuffer) return;
+      state.dspMode = 'ultra';
+      state.dspStrength = Math.max(state.dspStrength, 1.15);
+      document.getElementById('dsp-strength-slider').value = Math.round(state.dspStrength * 100);
+      document.getElementById('dsp-strength-val').textContent = `${Math.round(state.dspStrength * 100)}%`;
+      document.querySelectorAll('[data-dsp-mode]').forEach((b) => b.classList.toggle('active', b.dataset.dspMode === 'ultra'));
+      processBufferOffline(state.originalBuffer, state.trackName);
+    });
     document.getElementById('dsp-strength-slider')?.addEventListener('input', (e) => {
       state.dspStrength = Number(e.target.value) / 100;
       document.getElementById('dsp-strength-val').textContent = `${e.target.value}%`;
