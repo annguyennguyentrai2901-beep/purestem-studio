@@ -1,0 +1,1280 @@
+(function () {
+  'use strict';
+
+  const DSP = window.PureStemDSP;
+  const CFG_KEY = 'purestem_studio_cfg_v1';
+
+  let audioCtx = null;
+  let analyser = null;
+  let rafId = null;
+
+  const state = {
+    activeTab: 'import',
+    sourceMode: 'file', // 'file' | 'youtube'
+    aiConnected: false,
+    aiServerUrl: '',
+    aiModel: 'bs_roformer',
+    aiResidual: true,
+    bitDepth: 24,
+    dspStrength: 1.0,
+    dspBassHz: 165,
+
+    // Loaded audio state
+    trackName: '',
+    engineUsed: 'Offline DSP',
+    originalBuffer: null,
+    stems: null,          // Base stems: { vocal, drums, bass, other }
+    renderedStems: null,  // Pitch/Tempo processed stems (or reference to stems when pitch=0 & tempo=1)
+    duration: 0,
+    sampleRate: 44100,
+    bpm: null,
+    keyObj: null,
+
+    // Playback state
+    isPlaying: false,
+    playStartCtxTime: 0,
+    playOffsetSec: 0,
+    activeSources: {},
+    gainNodes: {},
+    stereoNodes: null,
+    micPlaybackNode: null,
+
+    // Mixer gains (0..1.5)
+    gains: { vocal: 0, drums: 1, bass: 1, other: 1 },
+    muted: { vocal: false, drums: false, bass: false, other: false },
+    solo: null,
+    stereoWidth: 1.0,
+
+    // Pitch & Tempo
+    pitchSemitones: 0,
+    tempoRatio: 1.0,
+
+    // A-B Loop / Trim
+    loopA: null,
+    loopB: null,
+    loopEnabled: false,
+
+    // Waveform cache
+    wavePeaksBeat: null,
+    wavePeaksVocal: null,
+
+    // Mic Recording
+    isRecording: false,
+    mediaRecorder: null,
+    micStream: null,
+    micAnalyser: null,
+    micChunks: [],
+    micBuffer: null,
+    micGain: 1.0,
+    reverbAmount: 0.25,
+    micOffsetMs: 0,
+    recStartTime: 0,
+    recTimerInterval: null,
+    reverbImpulse: null
+  };
+
+  let toastTimer = null;
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  function loadCfg() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
+      if (saved.aiServerUrl) state.aiServerUrl = saved.aiServerUrl;
+      if (saved.aiModel) state.aiModel = saved.aiModel;
+      if (typeof saved.aiResidual === 'boolean') state.aiResidual = saved.aiResidual;
+      if (saved.bitDepth) state.bitDepth = saved.bitDepth;
+    } catch {
+      // ignore
+    }
+  }
+
+  function saveCfg() {
+    try {
+      localStorage.setItem(CFG_KEY, JSON.stringify({
+        aiServerUrl: state.aiServerUrl,
+        aiModel: state.aiModel,
+        aiResidual: state.aiResidual,
+        bitDepth: state.bitDepth
+      }));
+    } catch {
+      // ignore
+    }
+  }
+
+  function ensureAudioCtx() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AC();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.78;
+      analyser.connect(audioCtx.destination);
+      state.reverbImpulse = DSP.createReverbImpulse(audioCtx);
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  function fmtTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) sec = 0;
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const d = Math.floor((sec % 1) * 10);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+  }
+
+  function setProgress(visible, label = '', pct = 0) {
+    const box = document.getElementById('progress-box');
+    const lbl = document.getElementById('progress-label');
+    const pctEl = document.getElementById('progress-pct');
+    const fill = document.getElementById('progress-fill');
+    if (!box) return;
+    box.classList.toggle('visible', visible);
+    if (lbl) lbl.textContent = label;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (fill) fill.style.width = `${pct}%`;
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    if (tab === 'studio') drawWaveform();
+  }
+
+  function updateEngineUI() {
+    const dot = document.getElementById('engine-dot');
+    const text = document.getElementById('engine-pill-text');
+    const badge = document.getElementById('ai-badge');
+    const hint = document.getElementById('yt-server-hint');
+    if (state.aiConnected) {
+      dot?.classList.add('ai');
+      if (text) text.textContent = 'AI Studio ON';
+      if (badge) { badge.textContent = 'Đã kết nối GPU/AI'; badge.className = 'tag emerald'; }
+      if (hint) hint.style.display = 'none';
+    } else {
+      dot?.classList.remove('ai');
+      if (text) text.textContent = 'Offline DSP';
+      if (badge) { badge.textContent = 'Chưa kết nối'; badge.className = 'tag'; }
+      if (hint) hint.style.display = 'flex';
+    }
+  }
+
+  function getActiveStems() {
+    return state.renderedStems || state.stems;
+  }
+
+  function computeEffectiveGain(stemKey) {
+    if (state.solo && state.solo !== stemKey) return 0;
+    if (state.muted[stemKey]) return 0;
+    return state.gains[stemKey];
+  }
+
+  function updateMetadataUI() {
+    const stems = getActiveStems();
+    const curDur = stems ? stems.other.duration : 0;
+    state.duration = curDur;
+
+    const titleEl = document.getElementById('studio-song-title');
+    const hdrEl = document.getElementById('header-track-label');
+    const srcTag = document.getElementById('studio-source-tag');
+    if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'Tách lời & Beat WAV Lossless 24-bit';
+    if (srcTag) {
+      srcTag.textContent = state.engineUsed;
+      srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
+    }
+
+    const effBpm = state.bpm ? Math.round(state.bpm * state.tempoRatio) : null;
+    const origKey = state.keyObj ? state.keyObj.label : '—';
+    const shiftedKey = state.keyObj ? DSP.transposeKey(state.keyObj, state.pitchSemitones) : '—';
+
+    document.getElementById('meta-bpm').textContent = effBpm ? `${effBpm}` : '—';
+    document.getElementById('meta-key').textContent = state.pitchSemitones !== 0 && state.keyObj ? `${origKey}→${shiftedKey}` : origKey;
+    document.getElementById('meta-sr').textContent = state.sampleRate ? `${(state.sampleRate / 1000).toFixed(1)}k` : '—';
+    document.getElementById('meta-mode').textContent = `${state.bitDepth}-bit`;
+    document.getElementById('time-total').textContent = fmtTime(curDur);
+
+    document.getElementById('pitch-readout').textContent = `${state.pitchSemitones > 0 ? '+' : ''}${state.pitchSemitones} nửa cung`;
+    document.getElementById('pitch-key-preview').textContent = state.keyObj
+      ? `Tone gốc: ${origKey} → Sau đổi: ${shiftedKey}`
+      : 'Tải bài nhạc để nhận diện Tone tự động';
+
+    document.getElementById('tempo-readout').textContent = `${state.tempoRatio.toFixed(2)}×`;
+    document.getElementById('tempo-bpm-preview').textContent = state.bpm
+      ? `BPM gốc: ${state.bpm} → Sau chỉnh: ${effBpm} BPM`
+      : 'Tải bài nhạc để nhận diện BPM tự động';
+
+    const loopTxt = document.getElementById('loop-status-text');
+    if (loopTxt) {
+      if (state.loopA !== null && state.loopB !== null) {
+        loopTxt.textContent = `${state.loopEnabled ? '🔁 LOOP ' : 'A–B '}${fmtTime(state.loopA)} – ${fmtTime(state.loopB)}`;
+      } else if (state.loopA !== null) {
+        loopTxt.textContent = `A: ${fmtTime(state.loopA)} → Chọn B`;
+      } else {
+        loopTxt.textContent = '';
+      }
+    }
+
+    document.getElementById('btn-loop-toggle')?.classList.toggle('active', state.loopEnabled);
+    document.getElementById('btn-set-a')?.classList.toggle('active', state.loopA !== null);
+    document.getElementById('btn-set-b')?.classList.toggle('active', state.loopB !== null);
+
+    const reproBtn = document.getElementById('reprocess-dsp-btn');
+    if (reproBtn) reproBtn.disabled = !state.originalBuffer;
+  }
+
+  function buildWaveformCache() {
+    const stems = getActiveStems();
+    if (!stems) return;
+    const bins = 180;
+    const vData = stems.vocal.getChannelData(0);
+    const oData = stems.other.getChannelData(0);
+    const bData = stems.bass.getChannelData(0);
+    const dData = stems.drums.getChannelData(0);
+    const step = Math.max(1, Math.floor(vData.length / bins));
+
+    const beatPeaks = new Float32Array(bins);
+    const vocalPeaks = new Float32Array(bins);
+
+    for (let i = 0; i < bins; i++) {
+      let maxB = 0;
+      let maxV = 0;
+      const start = i * step;
+      const stride = Math.max(1, Math.floor(step / 64));
+      for (let j = 0; j < step; j += stride) {
+        const idx = start + j;
+        if (idx >= vData.length) break;
+        const bv = Math.abs(oData[idx] + bData[idx] + dData[idx]);
+        const vv = Math.abs(vData[idx]);
+        if (bv > maxB) maxB = bv;
+        if (vv > maxV) maxV = vv;
+      }
+      beatPeaks[i] = Math.min(1, maxB);
+      vocalPeaks[i] = Math.min(1, maxV);
+    }
+
+    state.wavePeaksBeat = beatPeaks;
+    state.wavePeaksVocal = vocalPeaks;
+  }
+
+  function getCurrentPlayheadSec() {
+    if (!state.isPlaying || !audioCtx) return state.playOffsetSec;
+    const elapsed = audioCtx.currentTime - state.playStartCtxTime;
+    let pos = state.playOffsetSec + elapsed;
+    if (state.loopEnabled && state.loopA !== null && state.loopB !== null && state.loopB > state.loopA) {
+      const span = state.loopB - state.loopA;
+      if (pos >= state.loopB) {
+        pos = state.loopA + ((pos - state.loopA) % span);
+      }
+    }
+    return Math.min(state.duration, Math.max(0, pos));
+  }
+
+  function drawWaveform() {
+    const canvas = document.getElementById('waveform-canvas');
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(280, Math.round(rect.width || 420));
+    const h = 112;
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle center axis
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+
+    if (!state.wavePeaksBeat || !state.duration) {
+      ctx.fillStyle = '#707784';
+      ctx.font = '600 12px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Chọn bài nhạc hoặc bấm "Thử bài nhạc mẫu" ở tab Nhập nhạc', w / 2, h / 2 + 4);
+      return;
+    }
+
+    // Draw A-B Loop highlight region
+    if (state.loopA !== null && state.loopB !== null && state.loopB > state.loopA) {
+      const ax = (state.loopA / state.duration) * w;
+      const bx = (state.loopB / state.duration) * w;
+      ctx.fillStyle = state.loopEnabled ? 'rgba(46, 196, 134, 0.16)' : 'rgba(229, 154, 56, 0.12)';
+      ctx.fillRect(ax, 0, bx - ax, h);
+      ctx.fillStyle = state.loopEnabled ? '#2EC486' : '#E59A38';
+      ctx.fillRect(ax, 0, 2, h);
+      ctx.fillRect(bx - 2, 0, 2, h);
+    }
+
+    const bins = state.wavePeaksBeat.length;
+    const barW = w / bins;
+    const posSec = getCurrentPlayheadSec();
+    const playFrac = state.duration > 0 ? posSec / state.duration : 0;
+    const showVocal = computeEffectiveGain('vocal') > 0.02;
+
+    for (let i = 0; i < bins; i++) {
+      const x = i * barW;
+      const passed = i / bins <= playFrac;
+      const bh = Math.max(2, state.wavePeaksBeat[i] * (h * 0.44));
+      ctx.fillStyle = passed ? '#E59A38' : 'rgba(229, 154, 56, 0.36)';
+      ctx.fillRect(x, h / 2 - bh, Math.max(1.4, barW - 1), bh * 2);
+
+      if (showVocal) {
+        const vh = Math.max(1, state.wavePeaksVocal[i] * (h * 0.32));
+        ctx.fillStyle = passed ? 'rgba(232, 93, 74, 0.85)' : 'rgba(232, 93, 74, 0.35)';
+        ctx.fillRect(x, h / 2 - vh, Math.max(1.4, barW - 1), vh * 2);
+      }
+    }
+
+    // Playhead cursor
+    const px = playFrac * w;
+    ctx.fillStyle = '#F3F4F6';
+    ctx.fillRect(px - 1, 0, 2, h);
+  }
+
+  function drawSpectrum() {
+    const canvas = document.getElementById('spectrum-canvas');
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(280, Math.round(rect.width || 420));
+    const h = 36;
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    if (!analyser || !state.isPlaying) {
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      for (let i = 0; i < 40; i++) {
+        ctx.fillRect(i * (w / 40), h - 3, Math.max(2, w / 40 - 2), 3);
+      }
+      return;
+    }
+
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteFrequencyData(bins);
+    const count = 48;
+    const bw = w / count;
+    for (let i = 0; i < count; i++) {
+      const val = bins[i] / 255;
+      const bh = Math.max(2, val * (h - 2));
+      ctx.fillStyle = val > 0.78 ? '#E85D4A' : val > 0.45 ? '#E59A38' : '#2EC486';
+      ctx.fillRect(i * bw, h - bh, Math.max(2, bw - 2), bh);
+    }
+  }
+
+  function stopPlayback(resetOffset = false) {
+    Object.values(state.activeSources).forEach((src) => {
+      try { src.stop(); src.disconnect(); } catch {}
+    });
+    state.activeSources = {};
+    if (state.micPlaybackNode) {
+      try { state.micPlaybackNode.stop(); state.micPlaybackNode.disconnect(); } catch {}
+      state.micPlaybackNode = null;
+    }
+    if (state.isPlaying) {
+      state.playOffsetSec = resetOffset ? 0 : getCurrentPlayheadSec();
+    } else if (resetOffset) {
+      state.playOffsetSec = 0;
+    }
+    state.isPlaying = false;
+    cancelAnimationFrame(rafId);
+    updatePlayIcon();
+    drawWaveform();
+    drawSpectrum();
+    document.getElementById('time-current').textContent = fmtTime(state.playOffsetSec);
+  }
+
+  function updatePlayIcon() {
+    const icon = document.getElementById('play-icon');
+    if (!icon) return;
+    if (state.isPlaying) {
+      icon.innerHTML = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
+    } else {
+      icon.innerHTML = '<polygon points="7 4 20 12 7 20 7 4"/>';
+    }
+  }
+
+  function createStereoWidthChain(ctx) {
+    // True Mid-Side stereo width matrix using ChannelSplitter + ChannelMerger
+    const input = ctx.createGain();
+    const splitter = ctx.createChannelSplitter(2);
+    const merger = ctx.createChannelMerger(2);
+
+    const midL = ctx.createGain(); midL.gain.value = 0.5;
+    const midR = ctx.createGain(); midR.gain.value = 0.5;
+    const sideL = ctx.createGain(); sideL.gain.value = 0.5 * state.stereoWidth;
+    const sideR = ctx.createGain(); sideR.gain.value = -0.5 * state.stereoWidth;
+    const sideInv = ctx.createGain(); sideInv.gain.value = -1;
+
+    input.connect(splitter);
+    // Mid sum -> both L & R
+    splitter.connect(midL, 0);
+    splitter.connect(midR, 1);
+    midL.connect(merger, 0, 0);
+    midR.connect(merger, 0, 0);
+    midL.connect(merger, 0, 1);
+    midR.connect(merger, 0, 1);
+
+    // Side = (L - R) * 0.5 * width -> +Side to L, -Side to R
+    splitter.connect(sideL, 0);
+    splitter.connect(sideR, 1);
+    sideL.connect(merger, 0, 0);
+    sideR.connect(merger, 0, 0);
+    sideL.connect(sideInv);
+    sideR.connect(sideInv);
+    sideInv.connect(merger, 0, 1);
+
+    merger.connect(analyser);
+    return { input, sideL, sideR };
+  }
+
+  function startPlayback(fromSec = null, includeMic = true) {
+    const stems = getActiveStems();
+    if (!stems) {
+      showToast('Hãy chọn bài nhạc hoặc bấm "Thử bài nhạc mẫu" trước nhé');
+      return;
+    }
+    const ctx = ensureAudioCtx();
+    stopPlayback(false);
+
+    let offset = fromSec !== null ? fromSec : state.playOffsetSec;
+    if (offset >= state.duration - 0.05) offset = 0;
+    if (state.loopEnabled && state.loopA !== null && state.loopB !== null && state.loopB > state.loopA) {
+      if (offset < state.loopA || offset >= state.loopB) offset = state.loopA;
+    }
+
+    const stereoBus = createStereoWidthChain(ctx);
+    state.stereoNodes = stereoBus;
+    state.gainNodes = {};
+    state.activeSources = {};
+
+    const keys = ['vocal', 'drums', 'bass', 'other'];
+    const useLoop = state.loopEnabled && state.loopA !== null && state.loopB !== null && state.loopB > state.loopA;
+
+    keys.forEach((k) => {
+      const src = ctx.createBufferSource();
+      src.buffer = stems[k];
+      if (useLoop) {
+        src.loop = true;
+        src.loopStart = state.loopA;
+        src.loopEnd = state.loopB;
+      }
+      const g = ctx.createGain();
+      g.gain.value = computeEffectiveGain(k);
+      src.connect(g);
+      g.connect(stereoBus.input);
+      src.start(0, offset);
+      state.activeSources[k] = src;
+      state.gainNodes[k] = g;
+    });
+
+    // Attach recorded vocal track if available
+    if (includeMic && state.micBuffer && !state.isRecording) {
+      const mSrc = ctx.createBufferSource();
+      mSrc.buffer = state.micBuffer;
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = state.micGain;
+      mSrc.connect(dryGain);
+      dryGain.connect(analyser);
+
+      if (state.reverbAmount > 0.01 && state.reverbImpulse) {
+        const conv = ctx.createConvolver();
+        conv.buffer = state.reverbImpulse;
+        const wetGain = ctx.createGain();
+        wetGain.gain.value = state.micGain * state.reverbAmount;
+        mSrc.connect(conv);
+        conv.connect(wetGain);
+        wetGain.connect(analyser);
+      }
+
+      const micStart = Math.max(0, offset + state.micOffsetMs / 1000);
+      if (micStart < state.micBuffer.duration) {
+        mSrc.start(0, micStart);
+        state.micPlaybackNode = mSrc;
+      }
+    }
+
+    state.playStartCtxTime = ctx.currentTime;
+    state.playOffsetSec = offset;
+    state.isPlaying = true;
+    updatePlayIcon();
+
+    const tick = () => {
+      if (!state.isPlaying) return;
+      const cur = getCurrentPlayheadSec();
+      document.getElementById('time-current').textContent = fmtTime(cur);
+      drawWaveform();
+      drawSpectrum();
+
+      if (!useLoop && cur >= state.duration - 0.04) {
+        stopPlayback(true);
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function updateLiveMixerGains() {
+    ['vocal', 'drums', 'bass', 'other'].forEach((k) => {
+      const g = computeEffectiveGain(k);
+      if (state.gainNodes[k] && audioCtx) {
+        state.gainNodes[k].gain.setTargetAtTime(g, audioCtx.currentTime, 0.02);
+      }
+      document.getElementById(`val-${k}`).textContent = `${Math.round(state.gains[k] * 100)}%`;
+      document.querySelector(`[data-mute="${k}"]`)?.classList.toggle('on', state.muted[k]);
+      document.querySelector(`[data-solo="${k}"]`)?.classList.toggle('on', state.solo === k);
+    });
+    if (state.stereoNodes && audioCtx) {
+      state.stereoNodes.sideL.gain.setTargetAtTime(0.5 * state.stereoWidth, audioCtx.currentTime, 0.02);
+      state.stereoNodes.sideR.gain.setTargetAtTime(-0.5 * state.stereoWidth, audioCtx.currentTime, 0.02);
+    }
+    document.getElementById('val-stereo').textContent = `${Math.round(state.stereoWidth * 100)}%`;
+    drawWaveform();
+  }
+
+  function applyPreset(name) {
+    state.solo = null;
+    state.muted = { vocal: false, drums: false, bass: false, other: false };
+    if (name === 'beat') state.gains = { vocal: 0, drums: 1, bass: 1, other: 1 };
+    else if (name === 'karaoke') state.gains = { vocal: 0.18, drums: 1, bass: 1, other: 1 };
+    else if (name === 'vocal') state.gains = { vocal: 1, drums: 0, bass: 0, other: 0 };
+    else if (name === 'original') state.gains = { vocal: 1, drums: 1, bass: 1, other: 1 };
+
+    ['vocal', 'drums', 'bass', 'other'].forEach((k) => {
+      const sl = document.getElementById(`fader-${k}`);
+      if (sl) sl.value = Math.round(state.gains[k] * 100);
+    });
+    document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.dataset.preset === name));
+    updateLiveMixerGains();
+  }
+
+  async function finalizeLoadedStems(stems, originalBuf, name, engineLabel) {
+    state.originalBuffer = originalBuf;
+    state.stems = stems;
+    state.renderedStems = stems;
+    state.trackName = name;
+    state.engineUsed = engineLabel;
+    state.sampleRate = originalBuf.sampleRate;
+    state.pitchSemitones = 0;
+    state.tempoRatio = 1.0;
+    state.loopA = null;
+    state.loopB = null;
+    state.loopEnabled = false;
+    state.playOffsetSec = 0;
+
+    document.getElementById('pitch-slider').value = 0;
+    document.getElementById('tempo-slider').value = 100;
+
+    state.bpm = DSP.detectBPM(originalBuf);
+    state.keyObj = DSP.detectKey(originalBuf);
+    buildWaveformCache();
+    applyPreset('beat');
+    updateMetadataUI();
+    setProgress(false);
+    switchTab('studio');
+    showToast(`Đã tách xong “${name}” (${state.bpm} BPM • ${state.keyObj.label})`);
+  }
+
+  // Offline STFT Separation Pipeline
+  async function processBufferOffline(audioBuf, trackName) {
+    const ctx = ensureAudioCtx();
+    stopPlayback(true);
+    setProgress(true, 'Đang tách lời Lossless bằng STFT Spectral DSP...', 5);
+
+    const stems = await DSP.separateStemsOffline(
+      ctx,
+      audioBuf,
+      { vocalStrength: state.dspStrength, bassCutoffHz: state.dspBassHz },
+      (pct) => setProgress(true, 'Đang tách lời & giữ nguyên Bass/Stereo...', pct)
+    );
+
+    await finalizeLoadedStems(stems, audioBuf, trackName, 'Offline DSP');
+  }
+
+  // AI Backend Separation (File or YouTube URL)
+  async function pollAIJob(jobId, fallbackName) {
+    const base = state.aiServerUrl.replace(/\/+$/, '');
+    while (true) {
+      const res = await fetch(`${base}/api/jobs/${jobId}`);
+      if (!res.ok) throw new Error('Không đọc được tiến trình AI Server');
+      const job = await res.json();
+      if (job.status === 'error') throw new Error(job.error || 'AI tách nhạc thất bại');
+      setProgress(true, job.message || 'AI đang tách bằng GPU...', job.progress || 50);
+      if (job.status === 'done') {
+        setProgress(true, 'Đang tải các track WAV Lossless về iPhone...', 92);
+        const ctx = ensureAudioCtx();
+        const stemKeys = ['vocal', 'drums', 'bass', 'other'];
+        const decoded = {};
+        for (const k of stemKeys) {
+          const url = job.stems[k] ? `${base}${job.stems[k]}` : null;
+          if (url) {
+            const arr = await (await fetch(url)).arrayBuffer();
+            decoded[k] = await ctx.decodeAudioData(arr);
+          }
+        }
+        // If BS-RoFormer returned 2 stems (vocal + beat), map beat into other & zero drums/bass cleanly
+        const ref = decoded.vocal || decoded.other;
+        if (!decoded.other && job.stems.beat) {
+          const arr = await (await fetch(`${base}${job.stems.beat}`)).arrayBuffer();
+          decoded.other = await ctx.decodeAudioData(arr);
+        }
+        const silent = ctx.createBuffer(2, ref.length, ref.sampleRate);
+        const finalStems = {
+          vocal: decoded.vocal || silent,
+          drums: decoded.drums || silent,
+          bass: decoded.bass || silent,
+          other: decoded.other || silent
+        };
+        // Reconstruct combined original for BPM/Key analysis
+        const mixPair = DSP.mixStemsToPair(finalStems, { vocal: 1, drums: 1, bass: 1, other: 1 });
+        const origBuf = DSP.createBufferFromPair(ctx, mixPair.L, mixPair.R, ref.sampleRate);
+        await finalizeLoadedStems(finalStems, origBuf, job.title || fallbackName, `AI ${state.aiModel}`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+
+  async function handleFileSelected(file) {
+    if (!file) return;
+    const cleanName = file.name.replace(/\.[^.]+$/, '');
+    ensureAudioCtx();
+
+    // If AI Backend is connected, ask / route via AI server for studio separation!
+    if (state.aiConnected && state.aiServerUrl) {
+      try {
+        stopPlayback(true);
+        setProgress(true, 'Đang gửi file gốc lên AI Server...', 12);
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('model', state.aiModel);
+        fd.append('residual', state.aiResidual ? 'true' : 'false');
+        fd.append('bit_depth', String(state.bitDepth));
+        const res = await fetch(`${state.aiServerUrl.replace(/\/+$/, '')}/api/separate-file`, {
+          method: 'POST',
+          body: fd
+        });
+        if (!res.ok) throw new Error('Lỗi gửi file tới AI Server');
+        const data = await res.json();
+        await pollAIJob(data.job_id, cleanName);
+        return;
+      } catch (err) {
+        showToast(`AI Server lỗi (${err.message}) — chuyển sang tách Offline`);
+      }
+    }
+
+    try {
+      setProgress(true, 'Đang giải mã âm thanh gốc (MP4/WAV/FLAC/MP3)...', 10);
+      const arr = await file.arrayBuffer();
+      const ctx = ensureAudioCtx();
+      const decoded = await ctx.decodeAudioData(arr);
+      await processBufferOffline(decoded, cleanName);
+    } catch (err) {
+      setProgress(false);
+      showToast('Không thể giải mã tệp này trên trình duyệt — thử WAV/MP3/M4A/MP4 hoặc bật AI Server');
+    }
+  }
+
+  async function handleYouTubeSeparate() {
+    const url = document.getElementById('yt-url-input').value.trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      showToast('Vui lòng dán đường link YouTube hợp lệ');
+      return;
+    }
+    if (!state.aiConnected || !state.aiServerUrl) {
+      showToast('Cần kết nối AI Server miễn phí (Google Colab) ở tab Xuất & AI để dán link YouTube');
+      switchTab('export');
+      return;
+    }
+
+    try {
+      stopPlayback(true);
+      setProgress(true, 'AI Server đang tải âm thanh gốc chất lượng cao từ YouTube...', 10);
+      const res = await fetch(`${state.aiServerUrl.replace(/\/+$/, '')}/api/separate-url`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url,
+          model: state.aiModel,
+          residual: state.aiResidual,
+          bit_depth: state.bitDepth
+        })
+      });
+      if (!res.ok) {
+        const errObj = await res.json().catch(() => ({}));
+        throw new Error(errObj.detail || 'Lỗi tải link YouTube');
+      }
+      const data = await res.json();
+      await pollAIJob(data.job_id, 'YouTube Track');
+    } catch (err) {
+      setProgress(false);
+      showToast(`Lỗi YouTube AI: ${err.message}`);
+    }
+  }
+
+  // Pitch & Tempo WSOLA Apply
+  async function applyPitchTempoRender() {
+    if (!state.stems) { showToast('Hãy tải bài nhạc trước'); return; }
+    stopPlayback(false);
+    if (state.pitchSemitones === 0 && Math.abs(state.tempoRatio - 1.0) < 0.005) {
+      state.renderedStems = state.stems;
+      buildWaveformCache();
+      updateMetadataUI();
+      drawWaveform();
+      showToast('Đã khôi phục Tone & Tốc độ nguyên gốc');
+      return;
+    }
+
+    const ctx = ensureAudioCtx();
+    const btn = document.getElementById('apply-pitch-tempo-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Đang xử lý WSOLA...'; }
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    const out = {};
+    for (const key of ['vocal', 'drums', 'bass', 'other']) {
+      const b = state.stems[key];
+      const L = b.getChannelData(0);
+      const R = b.numberOfChannels > 1 ? b.getChannelData(1) : L;
+      const res = DSP.applyPitchAndTempo(L, R, b.sampleRate, state.pitchSemitones, state.tempoRatio);
+      out[key] = DSP.createBufferFromPair(ctx, res.L, res.R, b.sampleRate);
+    }
+
+    state.renderedStems = out;
+    state.playOffsetSec = 0;
+    state.loopA = null;
+    state.loopB = null;
+    state.loopEnabled = false;
+    buildWaveformCache();
+    updateMetadataUI();
+    drawWaveform();
+
+    if (btn) { btn.disabled = false; btn.textContent = 'Áp dụng Tone / Tempo chuẩn WSOLA'; }
+    showToast(`Đã đổi Tone (${state.pitchSemitones > 0 ? '+' : ''}${state.pitchSemitones} st) & Tốc độ (${state.tempoRatio.toFixed(2)}×)`);
+    switchTab('studio');
+  }
+
+  // Karaoke Mic Recording
+  async function toggleMicRecording() {
+    const stems = getActiveStems();
+    if (!stems) {
+      showToast('Hãy tải 1 bài nhạc để phát Beat trước khi thu âm');
+      return;
+    }
+    const recBtn = document.getElementById('btn-record-toggle');
+    const tag = document.getElementById('rec-state-tag');
+
+    if (state.isRecording) {
+      state.isRecording = false;
+      clearInterval(state.recTimerInterval);
+      stopPlayback(false);
+      if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+        state.mediaRecorder.stop();
+      }
+      if (state.micStream) {
+        state.micStream.getTracks().forEach((t) => t.stop());
+      }
+      recBtn.classList.remove('recording');
+      recBtn.textContent = 'REC';
+      tag.textContent = 'Đang xử lý...';
+      tag.className = 'tag amber';
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast('Trình duyệt không hỗ trợ micro (cần HTTPS trên Safari iPhone)');
+      return;
+    }
+
+    try {
+      const ctx = ensureAudioCtx();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      });
+      state.micStream = stream;
+      state.micChunks = [];
+
+      // Live VU meter from mic
+      const mSrc = ctx.createMediaStreamSource(stream);
+      const mAn = ctx.createAnalyser();
+      mAn.fftSize = 256;
+      mSrc.connect(mAn);
+      state.micAnalyser = mAn;
+
+      // 3-2-1 Countdown
+      recBtn.disabled = true;
+      for (let c = 3; c >= 1; c--) {
+        recBtn.textContent = String(c);
+        tag.textContent = `Chuẩn bị hát... ${c}`;
+        tag.className = 'tag amber';
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      recBtn.disabled = false;
+
+      const mr = new MediaRecorder(stream);
+      state.mediaRecorder = mr;
+      mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.micChunks.push(e.data); };
+      mr.onstop = async () => {
+        try {
+          const blob = new Blob(state.micChunks, { type: mr.mimeType || 'audio/webm' });
+          const arr = await blob.arrayBuffer();
+          state.micBuffer = await ctx.decodeAudioData(arr);
+          tag.textContent = `Đã thu (${fmtTime(state.micBuffer.duration)})`;
+          tag.className = 'tag emerald';
+          document.getElementById('btn-preview-rec').disabled = false;
+          document.getElementById('btn-clear-rec').disabled = false;
+          document.getElementById('mic-vu-fill').style.width = '0%';
+          showToast('Đã lưu giọng hát! Bấm "Nghe lại với Beat" hoặc xuất WAV');
+        } catch {
+          tag.textContent = 'Lỗi giải mã thu âm';
+          tag.className = 'tag coral';
+        }
+      };
+
+      state.isRecording = true;
+      state.recStartTime = performance.now();
+      mr.start();
+      const startFrom = state.loopA !== null ? state.loopA : 0;
+      startPlayback(startFrom, false);
+
+      recBtn.classList.add('recording');
+      recBtn.textContent = 'STOP';
+      tag.textContent = 'Đang thu âm...';
+      tag.className = 'tag coral';
+
+      const vuArr = new Uint8Array(mAn.frequencyBinCount);
+      state.recTimerInterval = setInterval(() => {
+        if (!state.isRecording) return;
+        const sec = (performance.now() - state.recStartTime) / 1000;
+        document.getElementById('rec-timer').textContent = fmtTime(sec);
+        mAn.getByteTimeDomainData(vuArr);
+        let peak = 0;
+        for (let i = 0; i < vuArr.length; i++) {
+          const v = Math.abs((vuArr[i] - 128) / 128);
+          if (v > peak) peak = v;
+        }
+        document.getElementById('mic-vu-fill').style.width = `${Math.min(100, Math.round(peak * 220))}%`;
+      }, 60);
+    } catch (err) {
+      showToast('Chưa được cấp quyền Micro trên iPhone');
+    }
+  }
+
+  // Export Lossless WAV
+  function exportWav(mode) {
+    const stems = state.stems;
+    if (!stems) {
+      showToast('Chưa có bài nhạc để xuất file');
+      return;
+    }
+
+    const useTrim = document.getElementById('export-trim-checkbox').checked && state.loopA !== null && state.loopB !== null && state.loopB > state.loopA;
+    let gains = { vocal: 0, drums: 1, bass: 1, other: 1 };
+    let suffix = 'BEAT';
+    let includeMic = false;
+
+    if (mode === 'vocal') {
+      gains = { vocal: 1, drums: 0, bass: 0, other: 0 };
+      suffix = 'VOCAL';
+    } else if (mode === 'mix') {
+      gains = {
+        vocal: computeEffectiveGain('vocal'),
+        drums: computeEffectiveGain('drums'),
+        bass: computeEffectiveGain('bass'),
+        other: computeEffectiveGain('other')
+      };
+      suffix = 'CUSTOM_MIX';
+      includeMic = Boolean(state.micBuffer);
+    }
+
+    showToast(`Đang mã hóa WAV Lossless ${state.bitDepth}-bit...`);
+
+    setTimeout(() => {
+      const pair = DSP.mixStemsToPair(stems, gains, {
+        trimStart: useTrim ? state.loopA : 0,
+        trimEnd: useTrim ? state.loopB : stems.other.duration,
+        stereoWidth: mode === 'beat' || mode === 'mix' ? state.stereoWidth : 1.0,
+        semitones: mode === 'mix' ? state.pitchSemitones : 0,
+        tempo: mode === 'mix' ? state.tempoRatio : 1.0,
+        micBuffer: includeMic ? state.micBuffer : null,
+        micGain: includeMic ? state.micGain : 0,
+        micOffsetSec: state.micOffsetMs / 1000
+      });
+
+      const blob = DSP.encodeWAV(pair.L, pair.R, pair.sampleRate, state.bitDepth);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const baseName = (state.trackName || 'PureStem').replace(/[^a-zA-Z0-9_\-\u00C0-\u024F\u1E00-\u1EFF]+/g, '_');
+      a.href = url;
+      a.download = `${baseName}_${suffix}_${state.bitDepth}bit.wav`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast(`Đã xuất WAV ${state.bitDepth}-bit (${(blob.size / (1024 * 1024)).toFixed(1)} MB)`);
+    }, 40);
+  }
+
+  // Test AI Backend Server Connection
+  async function testAIServer() {
+    const inp = document.getElementById('ai-server-url');
+    const url = (inp ? inp.value : '').trim().replace(/\/+$/, '');
+    if (!url || !/^https?:\/\//i.test(url)) {
+      state.aiConnected = false;
+      state.aiServerUrl = '';
+      saveCfg();
+      updateEngineUI();
+      showToast('Đã chuyển về chế độ Offline DSP');
+      return;
+    }
+
+    const btn = document.getElementById('test-ai-btn');
+    if (btn) btn.textContent = 'Đang kiểm...';
+    try {
+      const res = await fetch(`${url}/api/health`);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const info = await res.json();
+      state.aiServerUrl = url;
+      state.aiConnected = true;
+      saveCfg();
+      updateEngineUI();
+      showToast(`Đã kết nối AI Server (${info.device || 'GPU'} • ${info.models ? info.models.join(', ') : 'Ready'})`);
+    } catch {
+      state.aiConnected = false;
+      state.aiServerUrl = url;
+      saveCfg();
+      updateEngineUI();
+      showToast('Không kết nối được AI Server — kiểm tra URL Colab/Server đã chạy chưa');
+    } finally {
+      if (btn) btn.textContent = 'Kết nối';
+    }
+  }
+
+  function bindEvents() {
+    // Bottom Navigation
+    document.querySelectorAll('.nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.querySelectorAll('[data-goto-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.gotoTab));
+    });
+    document.getElementById('engine-status-btn')?.addEventListener('click', () => switchTab('export'));
+
+    // Source Switch (File vs YouTube)
+    const srcFileBtn = document.getElementById('src-file-btn');
+    const srcYtBtn = document.getElementById('src-yt-btn');
+    const srcFilePane = document.getElementById('src-file-pane');
+    const srcYtPane = document.getElementById('src-yt-pane');
+
+    srcFileBtn?.addEventListener('click', () => {
+      state.sourceMode = 'file';
+      srcFileBtn.classList.add('active');
+      srcYtBtn.classList.remove('active');
+      srcFilePane.style.display = 'block';
+      srcYtPane.style.display = 'none';
+    });
+    srcYtBtn?.addEventListener('click', () => {
+      state.sourceMode = 'youtube';
+      srcYtBtn.classList.add('active');
+      srcFileBtn.classList.remove('active');
+      srcYtPane.style.display = 'block';
+      srcFilePane.style.display = 'none';
+    });
+
+    // File Upload & Drag/Drop
+    const fileInput = document.getElementById('audio-file-input');
+    const dropZone = document.getElementById('drop-zone');
+    document.getElementById('pick-file-btn')?.addEventListener('click', () => fileInput?.click());
+    fileInput?.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files[0]) {
+        handleFileSelected(e.target.files[0]);
+        e.target.value = '';
+      }
+    });
+    dropZone?.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone?.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone?.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+        handleFileSelected(e.dataTransfer.files[0]);
+      }
+    });
+
+    // YouTube Paste & Separate
+    document.getElementById('yt-paste-btn')?.addEventListener('click', async () => {
+      try {
+        const txt = await navigator.clipboard.readText();
+        document.getElementById('yt-url-input').value = txt;
+        showToast('Đã dán đường link');
+      } catch {
+        showToast('Chạm giữ vào ô nhập để dán link trên iPhone');
+      }
+    });
+    document.getElementById('yt-separate-btn')?.addEventListener('click', handleYouTubeSeparate);
+
+    // DSP Settings & Demo Song
+    document.getElementById('dsp-strength-slider')?.addEventListener('input', (e) => {
+      state.dspStrength = Number(e.target.value) / 100;
+      document.getElementById('dsp-strength-val').textContent = `${e.target.value}%`;
+    });
+    document.getElementById('dsp-bass-slider')?.addEventListener('input', (e) => {
+      state.dspBassHz = Number(e.target.value);
+      document.getElementById('dsp-bass-val').textContent = `< ${e.target.value} Hz`;
+    });
+    document.getElementById('reprocess-dsp-btn')?.addEventListener('click', () => {
+      if (state.originalBuffer) processBufferOffline(state.originalBuffer, state.trackName);
+    });
+    document.getElementById('load-demo-btn')?.addEventListener('click', async () => {
+      const ctx = ensureAudioCtx();
+      const demoBuf = DSP.generateDemoSong(ctx);
+      await processBufferOffline(demoBuf, 'Bình An Ballad (Studio Demo)');
+    });
+
+    // Transport Controls
+    document.getElementById('btn-play-pause')?.addEventListener('click', () => {
+      if (state.isPlaying) stopPlayback(false);
+      else startPlayback();
+    });
+    document.getElementById('btn-skip-back')?.addEventListener('click', () => {
+      const target = Math.max(0, getCurrentPlayheadSec() - 5);
+      if (state.isPlaying) startPlayback(target);
+      else { state.playOffsetSec = target; drawWaveform(); document.getElementById('time-current').textContent = fmtTime(target); }
+    });
+    document.getElementById('btn-skip-fwd')?.addEventListener('click', () => {
+      const target = Math.min(state.duration, getCurrentPlayheadSec() + 5);
+      if (state.isPlaying) startPlayback(target);
+      else { state.playOffsetSec = target; drawWaveform(); document.getElementById('time-current').textContent = fmtTime(target); }
+    });
+
+    // A-B Loop Controls
+    document.getElementById('btn-set-a')?.addEventListener('click', () => {
+      if (!state.duration) return;
+      state.loopA = getCurrentPlayheadSec();
+      if (state.loopB !== null && state.loopB <= state.loopA) state.loopB = null;
+      updateMetadataUI();
+      drawWaveform();
+      showToast(`Đã đặt điểm A tại ${fmtTime(state.loopA)}`);
+    });
+    document.getElementById('btn-set-b')?.addEventListener('click', () => {
+      if (!state.duration) return;
+      const cur = getCurrentPlayheadSec();
+      if (state.loopA === null) state.loopA = 0;
+      if (cur <= state.loopA + 0.3) {
+        showToast('Điểm B cần đứng sau điểm A');
+        return;
+      }
+      state.loopB = cur;
+      state.loopEnabled = true;
+      updateMetadataUI();
+      drawWaveform();
+      if (state.isPlaying) startPlayback(state.loopA);
+      showToast(`Bật lặp A–B (${fmtTime(state.loopA)} – ${fmtTime(state.loopB)})`);
+    });
+    document.getElementById('btn-loop-toggle')?.addEventListener('click', () => {
+      if (state.loopA === null || state.loopB === null) {
+        showToast('Bấm nút A và B để chọn đoạn điệp khúc cần lặp');
+        return;
+      }
+      state.loopEnabled = !state.loopEnabled;
+      updateMetadataUI();
+      drawWaveform();
+      if (state.isPlaying) startPlayback(getCurrentPlayheadSec());
+    });
+    document.getElementById('btn-reset-ab')?.addEventListener('click', () => {
+      state.loopA = null;
+      state.loopB = null;
+      state.loopEnabled = false;
+      updateMetadataUI();
+      drawWaveform();
+      if (state.isPlaying) startPlayback(getCurrentPlayheadSec());
+      showToast('Đã xóa vùng chọn A–B');
+    });
+
+    // Interactive Waveform Scrubbing
+    const waveCanvas = document.getElementById('waveform-canvas');
+    function scrubWaveform(clientX) {
+      if (!state.duration || !waveCanvas) return;
+      const rect = waveCanvas.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const sec = frac * state.duration;
+      if (state.isPlaying) startPlayback(sec);
+      else {
+        state.playOffsetSec = sec;
+        document.getElementById('time-current').textContent = fmtTime(sec);
+        drawWaveform();
+      }
+    }
+    waveCanvas?.addEventListener('click', (e) => scrubWaveform(e.clientX));
+    waveCanvas?.addEventListener('touchstart', (e) => {
+      if (e.touches[0]) scrubWaveform(e.touches[0].clientX);
+    }, { passive: true });
+
+    // Stem Faders, Mute, Solo, Presets, Stereo Width
+    ['vocal', 'drums', 'bass', 'other'].forEach((k) => {
+      document.getElementById(`fader-${k}`)?.addEventListener('input', (e) => {
+        state.gains[k] = Number(e.target.value) / 100;
+        document.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active'));
+        updateLiveMixerGains();
+      });
+    });
+    document.getElementById('fader-stereo')?.addEventListener('input', (e) => {
+      state.stereoWidth = Number(e.target.value) / 100;
+      updateLiveMixerGains();
+    });
+    document.querySelectorAll('[data-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+    });
+    document.querySelectorAll('[data-mute]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.mute;
+        state.muted[k] = !state.muted[k];
+        updateLiveMixerGains();
+      });
+    });
+    document.querySelectorAll('[data-solo]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.solo;
+        state.solo = state.solo === k ? null : k;
+        updateLiveMixerGains();
+      });
+    });
+
+    // Pitch & Tempo Controls
+    function setPitch(val) {
+      state.pitchSemitones = Math.max(-6, Math.min(6, Math.round(val)));
+      document.getElementById('pitch-slider').value = state.pitchSemitones;
+      document.querySelectorAll('[data-pitch]').forEach((b) => b.classList.toggle('active', Number(b.dataset.pitch) === state.pitchSemitones));
+      updateMetadataUI();
+    }
+    function setTempo(pct) {
+      const clamped = Math.max(60, Math.min(140, Math.round(pct)));
+      state.tempoRatio = clamped / 100;
+      document.getElementById('tempo-slider').value = clamped;
+      document.querySelectorAll('[data-tempo]').forEach((b) => b.classList.toggle('active', Number(b.dataset.tempo) === clamped));
+      updateMetadataUI();
+    }
+    document.getElementById('pitch-slider')?.addEventListener('input', (e) => setPitch(Number(e.target.value)));
+    document.getElementById('pitch-down-btn')?.addEventListener('click', () => setPitch(state.pitchSemitones - 1));
+    document.getElementById('pitch-up-btn')?.addEventListener('click', () => setPitch(state.pitchSemitones + 1));
+    document.querySelectorAll('[data-pitch]').forEach((b) => b.addEventListener('click', () => setPitch(Number(b.dataset.pitch))));
+
+    document.getElementById('tempo-slider')?.addEventListener('input', (e) => setTempo(Number(e.target.value)));
+    document.getElementById('tempo-down-btn')?.addEventListener('click', () => setTempo(Math.round(state.tempoRatio * 100) - 5));
+    document.getElementById('tempo-up-btn')?.addEventListener('click', () => setTempo(Math.round(state.tempoRatio * 100) + 5));
+    document.querySelectorAll('[data-tempo]').forEach((b) => b.addEventListener('click', () => setTempo(Number(b.dataset.tempo))));
+
+    document.getElementById('apply-pitch-tempo-btn')?.addEventListener('click', applyPitchTempoRender);
+    document.getElementById('reset-pitch-tempo-btn')?.addEventListener('click', () => {
+      setPitch(0);
+      setTempo(100);
+      applyPitchTempoRender();
+    });
+
+    // Mic Recording Controls
+    document.getElementById('btn-record-toggle')?.addEventListener('click', toggleMicRecording);
+    document.getElementById('fader-mic-gain')?.addEventListener('input', (e) => {
+      state.micGain = Number(e.target.value) / 100;
+      document.getElementById('val-mic-gain').textContent = `${e.target.value}%`;
+    });
+    document.getElementById('fader-reverb')?.addEventListener('input', (e) => {
+      state.reverbAmount = Number(e.target.value) / 100;
+      document.getElementById('val-reverb').textContent = `${e.target.value}%`;
+    });
+    document.getElementById('fader-mic-offset')?.addEventListener('input', (e) => {
+      state.micOffsetMs = Number(e.target.value);
+      document.getElementById('val-mic-offset').textContent = `${e.target.value} ms`;
+    });
+    document.getElementById('btn-preview-rec')?.addEventListener('click', () => {
+      if (!state.micBuffer) return;
+      startPlayback(state.loopA !== null ? state.loopA : 0, true);
+      showToast('Đang phát giọng hát của bạn ghép với Beat');
+    });
+    document.getElementById('btn-clear-rec')?.addEventListener('click', () => {
+      state.micBuffer = null;
+      document.getElementById('rec-timer').textContent = '00:00.0';
+      document.getElementById('rec-state-tag').textContent = 'Chưa thu';
+      document.getElementById('rec-state-tag').className = 'tag';
+      document.getElementById('btn-preview-rec').disabled = true;
+      document.getElementById('btn-clear-rec').disabled = true;
+      showToast('Đã xóa bản thu âm');
+    });
+
+    // Export Controls
+    document.getElementById('bit-24-btn')?.addEventListener('click', () => {
+      state.bitDepth = 24;
+      saveCfg();
+      document.getElementById('bit-24-btn').classList.add('active');
+      document.getElementById('bit-16-btn').classList.remove('active');
+      updateMetadataUI();
+    });
+    document.getElementById('bit-16-btn')?.addEventListener('click', () => {
+      state.bitDepth = 16;
+      saveCfg();
+      document.getElementById('bit-16-btn').classList.add('active');
+      document.getElementById('bit-24-btn').classList.remove('active');
+      updateMetadataUI();
+    });
+    document.querySelectorAll('[data-export]').forEach((btn) => {
+      btn.addEventListener('click', () => exportWav(btn.dataset.export));
+    });
+
+    // AI Backend Controls
+    document.getElementById('test-ai-btn')?.addEventListener('click', testAIServer);
+    document.getElementById('ai-model-select')?.addEventListener('change', (e) => {
+      state.aiModel = e.target.value;
+      saveCfg();
+    });
+    document.getElementById('ai-residual-checkbox')?.addEventListener('change', (e) => {
+      state.aiResidual = e.target.checked;
+      saveCfg();
+    });
+  }
+
+  // Init
+  loadCfg();
+  const urlInp = document.getElementById('ai-server-url');
+  if (urlInp && state.aiServerUrl) urlInp.value = state.aiServerUrl;
+  const modSel = document.getElementById('ai-model-select');
+  if (modSel) modSel.value = state.aiModel;
+  const resChk = document.getElementById('ai-residual-checkbox');
+  if (resChk) resChk.checked = state.aiResidual;
+  if (state.bitDepth === 16) {
+    document.getElementById('bit-16-btn')?.classList.add('active');
+    document.getElementById('bit-24-btn')?.classList.remove('active');
+  }
+
+  bindEvents();
+  updateEngineUI();
+  updateMetadataUI();
+  drawWaveform();
+  drawSpectrum();
+
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    });
+  }
+})();

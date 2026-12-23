@@ -1,0 +1,25 @@
+{
+  "name": "PureStem Studio — Tách Lời & Beat Lossless",
+  "short_name": "PureStem",
+  "description": "Tách lời lấy beat chuẩn phòng thu giữ nguyên chất lượng WAV Lossless 24-bit, đổi tone/BPM, lặp đoạn A-B, thu âm hát thử & hỗ trợ dán link YouTube AI.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

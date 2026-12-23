@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#111214" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="PureStem" />
+  <meta name="description" content="PureStem Studio — App tách lời lấy beat chuẩn Lossless 24-bit WAV trên iPhone, đổi tone & BPM, lặp đoạn A-B, thu âm hát thử & hỗ trợ AI BS-RoFormer/HTDemucs + dán link YouTube." />
+  <title>PureStem Studio — Tách Lời & Beat Lossless</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Studio Header -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-badge" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="4" y1="10" x2="4" y2="14"/>
+            <line x1="8" y1="6" x2="8" y2="18"/>
+            <line x1="12" y1="3" x2="12" y2="21"/>
+            <line x1="16" y1="7" x2="16" y2="17"/>
+            <line x1="20" y1="10" x2="20" y2="14"/>
+          </svg>
+        </div>
+        <div style="min-width:0;">
+          <h1 class="brand-title">PureStem Studio</h1>
+          <div id="header-track-label" class="brand-sub">Tách lời &amp; Beat WAV Lossless 24-bit</div>
+        </div>
+      </div>
+
+      <button id="engine-status-btn" class="engine-pill" type="button" aria-label="Trạng thái động cơ tách nhạc">
+        <span id="engine-dot" class="status-dot"></span>
+        <span id="engine-pill-text">Offline DSP</span>
+      </button>
+    </header>
+
+    <main class="main-content">
+      <!-- TAB 1: IMPORT (File/MP4 + YouTube Link + Engine Selection) -->
+      <section id="tab-import" class="tab-panel active" aria-label="Nhập nhạc và tách lời">
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Nguồn nhạc đầu vào</h2>
+            <span class="tag emerald">Lossless PCM</span>
+          </div>
+
+          <div class="mode-switch" role="tablist">
+            <button id="src-file-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">
+              🎵 File / Video MP4
+            </button>
+            <button id="src-yt-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
+              ▶ Dán Link YouTube
+            </button>
+          </div>
+
+          <!-- Local File / MP4 Video Import -->
+          <div id="src-file-pane">
+            <div id="drop-zone" class="drop-zone">
+              <div class="upload-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+              </div>
+              <strong style="display:block;font-size:15px;margin-bottom:4px;">Chọn bài hát hoặc Video MP4 từ iPhone</strong>
+              <p style="margin:0 0 14px;font-size:12px;color:var(--ink-secondary);">
+                Hỗ trợ <strong>WAV, FLAC, M4A, MP3, MP4, MOV</strong> — tự tách tiếng trực tiếp từ video không cần app chuyển đổi.
+              </p>
+              <input id="audio-file-input" type="file" accept="audio/*,video/mp4,video/quicktime,.wav,.flac,.mp3,.m4a,.mp4,.mov" hidden />
+              <button id="pick-file-btn" class="primary-btn" type="button">
+                Chọn File nhạc / Video MP4
+              </button>
+            </div>
+          </div>
+
+          <!-- YouTube URL Direct Import -->
+          <div id="src-yt-pane" style="display:none;">
+            <label class="field-label" for="yt-url-input">Dán đường link YouTube / YouTube Music</label>
+            <div style="display:flex;gap:8px;margin-bottom:8px;">
+              <input id="yt-url-input" class="studio-input" type="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" />
+              <button id="yt-paste-btn" class="secondary-btn" type="button">Dán</button>
+            </div>
+            <p style="margin:0 0 12px;font-size:12px;color:var(--ink-secondary);line-height:1.5;">
+              Backend AI sẽ tải trực tiếp luồng âm thanh chất lượng gốc cao nhất (<span class="mono">yt-dlp → WAV PCM</span>) và tách bằng <strong>BS-RoFormer / HTDemucs</strong> — không nén lại thành MP3.
+            </p>
+            <button id="yt-separate-btn" class="primary-btn" type="button">
+              Tải &amp; Tách trực tiếp bằng AI
+            </button>
+            <div id="yt-server-hint" style="margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--amber-soft);font-size:12px;color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span>Cần bật <strong>AI Server miễn phí</strong> (Google Colab GPU) để dán link YouTube.</span>
+              <button type="button" class="secondary-btn" style="height:30px;font-size:11.5px;" data-goto-tab="export">Cài ngay</button>
+            </div>
+          </div>
+
+          <!-- Processing Progress -->
+          <div id="progress-box" class="progress-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;">
+              <strong id="progress-label">Đang phân tích phổ tần Lossless...</strong>
+              <span id="progress-pct" class="mono" style="color:var(--amber);font-weight:800;">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DSP Precision Settings -->
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Cấu hình tách nguyên bản</h2>
+            <span class="tag amber">Residual Mix</span>
+          </div>
+
+          <div style="margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+              <span style="color:var(--ink-secondary);font-weight:600;">Độ sâu triệt giọng (Offline STFT)</span>
+              <strong id="dsp-strength-val" class="mono" style="color:var(--amber);">100%</strong>
+            </div>
+            <input id="dsp-strength-slider" class="fader" type="range" min="65" max="135" value="100" />
+          </div>
+
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+              <span style="color:var(--ink-secondary);font-weight:600;">Bảo vệ dải Bass / Kick nguyên gốc</span>
+              <strong id="dsp-bass-val" class="mono" style="color:var(--emerald);">&lt; 165 Hz</strong>
+            </div>
+            <input id="dsp-bass-slider" class="fader emerald" type="range" min="90" max="240" step="5" value="165" />
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+            <button id="reprocess-dsp-btn" class="secondary-btn" style="min-width:0;" type="button" disabled>Tách lại DSP</button>
+            <button id="load-demo-btn" class="secondary-btn active" style="min-width:0;" type="button">⚡ Thử nhạc mẫu</button>
+          </div>
+        </div>
+
+        <!-- Engine Explanation Card -->
+        <div class="panel-card" style="background:linear-gradient(145deg, var(--surface) 0%, #1D1F24 100%);">
+          <div class="panel-head" style="margin-bottom:6px;">
+            <h2 class="panel-title">Giữ nguyên chất lượng âm thanh gốc</h2>
+            <span class="tag emerald">24-bit WAV</span>
+          </div>
+          <p style="margin:0;font-size:12.5px;color:var(--ink-secondary);line-height:1.55;">
+            PureStem tính <strong>Beat = Âm thanh gốc − Vocal</strong> (Phase-Preserving Residual) và xuất trực tiếp <strong>PCM WAV không nén</strong> đúng tần số lấy mẫu gốc (44.1kHz / 48kHz), giúp giữ trọn độ trong trẻo, bass sâu và không gian stereo.
+          </p>
+        </div>
+      </section>
+
+      <!-- TAB 2: STUDIO MIXER & WAVEFORM -->
+      <section id="tab-studio" class="tab-panel" aria-label="Mixer và sóng nhạc">
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 id="studio-song-title" class="panel-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Chưa tải bài nhạc</h2>
+            <span id="studio-source-tag" class="tag">Sẵn sàng</span>
+          </div>
+
+          <!-- Interactive Dual Waveform + Live Spectrum -->
+          <div class="wave-wrap">
+            <canvas id="waveform-canvas" width="440" height="112"></canvas>
+            <canvas id="spectrum-canvas" width="440" height="36"></canvas>
+          </div>
+
+          <!-- Timecode & Transport -->
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--ink-secondary);margin-bottom:10px;" class="mono">
+            <span id="time-current">00:00.0</span>
+            <span id="loop-status-text" style="color:var(--emerald);font-weight:700;"></span>
+            <span id="time-total">00:00.0</span>
+          </div>
+
+          <div class="transport-row">
+            <button id="btn-set-a" class="transport-icon-btn" type="button" title="Đặt điểm bắt đầu A">A</button>
+            <button id="btn-skip-back" class="transport-icon-btn" type="button" aria-label="Lùi 5 giây">−5s</button>
+            <button id="btn-play-pause" class="play-btn" type="button" aria-label="Phát hoặc tạm dừng">
+              <svg id="play-icon" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 4 20 12 7 20 7 4"/></svg>
+            </button>
+            <button id="btn-skip-fwd" class="transport-icon-btn" type="button" aria-label="Tới 5 giây">+5s</button>
+            <button id="btn-set-b" class="transport-icon-btn" type="button" title="Đặt điểm kết thúc B">B</button>
+            <button id="btn-loop-toggle" class="transport-icon-btn" type="button" title="Bật/tắt lặp đoạn A-B">🔁</button>
+          </div>
+
+          <!-- Metadata Strip -->
+          <div class="meta-grid">
+            <div class="meta-cell">
+              <div id="meta-bpm" class="meta-val mono">—</div>
+              <div class="meta-lbl">BPM</div>
+            </div>
+            <div class="meta-cell">
+              <div id="meta-key" class="meta-val mono">—</div>
+              <div class="meta-lbl">Tone (Key)</div>
+            </div>
+            <div class="meta-cell">
+              <div id="meta-sr" class="meta-val mono">—</div>
+              <div class="meta-lbl">Sample Rate</div>
+            </div>
+            <div class="meta-cell">
+              <div id="meta-mode" class="meta-val mono">PCM</div>
+              <div class="meta-lbl">Chất lượng</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Presets + 4-Stem Mixer -->
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Mixer 4 kênh (Stems)</h2>
+            <button id="btn-reset-ab" type="button" style="font-size:11.5px;color:var(--amber);font-weight:700;">Xóa vùng A–B</button>
+          </div>
+
+          <div class="chip-row" style="margin-bottom:12px;">
+            <button class="chip-btn active" type="button" data-preset="beat">🎹 Beat thuần</button>
+            <button class="chip-btn" type="button" data-preset="karaoke">🎤 Giọng dẫn 18%</button>
+            <button class="chip-btn" type="button" data-preset="vocal">🗣 Chỉ Vocal</button>
+            <button class="chip-btn" type="button" data-preset="original">🎧 Nhạc gốc</button>
+          </div>
+
+          <!-- Vocal Fader -->
+          <div class="stem-row">
+            <div class="stem-top">
+              <div class="stem-name">
+                <span class="stem-dot" style="background:var(--coral);"></span>
+                <span>Giọng hát (Vocal)</span>
+              </div>
+              <div class="stem-actions">
+                <span id="val-vocal" class="mono" style="font-size:12px;color:var(--ink-secondary);min-width:38px;text-align:right;">0%</span>
+                <button class="ms-btn mute" type="button" data-mute="vocal">M</button>
+                <button class="ms-btn solo" type="button" data-solo="vocal">S</button>
+              </div>
+            </div>
+            <input id="fader-vocal" class="fader coral" type="range" min="0" max="150" value="0" />
+          </div>
+
+          <!-- Drums Fader -->
+          <div class="stem-row">
+            <div class="stem-top">
+              <div class="stem-name">
+                <span class="stem-dot" style="background:var(--amber);"></span>
+                <span>Trống &amp; Nhịp (Drums)</span>
+              </div>
+              <div class="stem-actions">
+                <span id="val-drums" class="mono" style="font-size:12px;color:var(--ink-secondary);min-width:38px;text-align:right;">100%</span>
+                <button class="ms-btn mute" type="button" data-mute="drums">M</button>
+                <button class="ms-btn solo" type="button" data-solo="drums">S</button>
+              </div>
+            </div>
+            <input id="fader-drums" class="fader" type="range" min="0" max="150" value="100" />
+          </div>
+
+          <!-- Bass Fader -->
+          <div class="stem-row">
+            <div class="stem-top">
+              <div class="stem-name">
+                <span class="stem-dot" style="background:var(--emerald);"></span>
+                <span>Âm Trầm (Bass)</span>
+              </div>
+              <div class="stem-actions">
+                <span id="val-bass" class="mono" style="font-size:12px;color:var(--ink-secondary);min-width:38px;text-align:right;">100%</span>
+                <button class="ms-btn mute" type="button" data-mute="bass">M</button>
+                <button class="ms-btn solo" type="button" data-solo="bass">S</button>
+              </div>
+            </div>
+            <input id="fader-bass" class="fader emerald" type="range" min="0" max="150" value="100" />
+          </div>
+
+          <!-- Other / Harmony Fader -->
+          <div class="stem-row">
+            <div class="stem-top">
+              <div class="stem-name">
+                <span class="stem-dot" style="background:var(--sky);"></span>
+                <span>Nhạc cụ &amp; Hòa âm (Other)</span>
+              </div>
+              <div class="stem-actions">
+                <span id="val-other" class="mono" style="font-size:12px;color:var(--ink-secondary);min-width:38px;text-align:right;">100%</span>
+                <button class="ms-btn mute" type="button" data-mute="other">M</button>
+                <button class="ms-btn solo" type="button" data-solo="other">S</button>
+              </div>
+            </div>
+            <input id="fader-other" class="fader sky" type="range" min="0" max="150" value="100" />
+          </div>
+
+          <!-- Stereo Width -->
+          <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+              <span style="color:var(--ink-secondary);font-weight:600;">Độ rộng không gian Stereo</span>
+              <strong id="val-stereo" class="mono" style="color:var(--sky);">100%</strong>
+            </div>
+            <input id="fader-stereo" class="fader sky" type="range" min="50" max="160" value="100" />
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: PITCH & TEMPO -->
+      <section id="tab-pitch" class="tab-panel" aria-label="Đổi Tone và Tốc độ">
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Đổi Tone &amp; Tốc độ độc lập</h2>
+            <span class="tag amber">WSOLA Lossless</span>
+          </div>
+
+          <div class="control-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13.5px;">Cao độ (Pitch Shift)</strong>
+              <span id="pitch-readout" class="mono" style="font-size:14px;font-weight:800;color:var(--amber);">0 nửa cung</span>
+            </div>
+            <div id="pitch-key-preview" style="font-size:12px;color:var(--ink-secondary);margin-top:2px;">Tone hiện tại: —</div>
+            <div class="stepper-row">
+              <button id="pitch-down-btn" class="step-btn" type="button" aria-label="Hạ 1 nửa cung">−</button>
+              <input id="pitch-slider" class="fader" type="range" min="-6" max="6" step="1" value="0" style="flex:1;" />
+              <button id="pitch-up-btn" class="step-btn" type="button" aria-label="Tăng 1 nửa cung">+</button>
+            </div>
+            <div class="chip-row" style="margin-top:10px;">
+              <button class="chip-btn" type="button" data-pitch="-3">−3 st</button>
+              <button class="chip-btn" type="button" data-pitch="-2">−2 st</button>
+              <button class="chip-btn" type="button" data-pitch="-1">−1 st</button>
+              <button class="chip-btn active" type="button" data-pitch="0">Gốc</button>
+              <button class="chip-btn" type="button" data-pitch="1">+1 st</button>
+              <button class="chip-btn" type="button" data-pitch="2">+2 st</button>
+            </div>
+          </div>
+
+          <div class="control-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13.5px;">Tốc độ phát (Tempo)</strong>
+              <span id="tempo-readout" class="mono" style="font-size:14px;font-weight:800;color:var(--emerald);">1.00×</span>
+            </div>
+            <div id="tempo-bpm-preview" style="font-size:12px;color:var(--ink-secondary);margin-top:2px;">Nhịp BPM sau chỉnh: —</div>
+            <div class="stepper-row">
+              <button id="tempo-down-btn" class="step-btn" type="button" aria-label="Giảm tốc độ">−</button>
+              <input id="tempo-slider" class="fader emerald" type="range" min="60" max="140" step="5" value="100" style="flex:1;" />
+              <button id="tempo-up-btn" class="step-btn" type="button" aria-label="Tăng tốc độ">+</button>
+            </div>
+            <div class="chip-row" style="margin-top:10px;">
+              <button class="chip-btn" type="button" data-tempo="75">0.75× Tập hát</button>
+              <button class="chip-btn" type="button" data-tempo="90">0.90×</button>
+              <button class="chip-btn active" type="button" data-tempo="100">1.00× Gốc</button>
+              <button class="chip-btn" type="button" data-tempo="110">1.10×</button>
+              <button class="chip-btn" type="button" data-tempo="125">1.25×</button>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:12px;">
+            <button id="apply-pitch-tempo-btn" class="primary-btn" style="flex:1;" type="button">
+              Áp dụng Tone / Tempo chuẩn WSOLA
+            </button>
+            <button id="reset-pitch-tempo-btn" class="secondary-btn" type="button">Gốc</button>
+          </div>
+          <p style="margin:10px 0 0;font-size:11.5px;color:var(--ink-muted);line-height:1.5;">
+            Thuật toán <strong>WSOLA (Waveform Similarity Overlap-Add)</strong> giữ nguyên độ sắc nét trống và hài âm khi đổi tone độc lập với tốc độ.
+          </p>
+        </div>
+      </section>
+
+      <!-- TAB 4: KARAOKE MIC STUDIO -->
+      <section id="tab-record" class="tab-panel" aria-label="Thu âm hát thử lên Beat">
+        <div class="panel-card" style="text-align:center;">
+          <div class="panel-head" style="text-align:left;">
+            <h2 class="panel-title">Phòng thu Karaoke trên iPhone</h2>
+            <span id="rec-state-tag" class="tag">Chưa thu</span>
+          </div>
+
+          <p style="margin:0 0 14px;font-size:12.5px;color:var(--ink-secondary);text-align:left;">
+            Đeo tai nghe để thu giọng hát sạch nhất, beat sẽ tự phát song song theo đoạn bạn chọn (kèm giọng dẫn nếu bạn bật ở tab Mixer).
+          </p>
+
+          <div id="rec-timer" class="mono" style="font-size:28px;font-weight:800;margin-bottom:12px;color:var(--ink);">00:00.0</div>
+
+          <button id="btn-record-toggle" class="rec-circle" type="button" aria-label="Bắt đầu hoặc dừng thu âm">
+            REC
+          </button>
+
+          <div class="vu-bar-bg" aria-label="Mức âm lượng micro">
+            <div id="mic-vu-fill" class="vu-bar-fill"></div>
+          </div>
+
+          <div style="text-align:left;margin-top:14px;">
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Âm lượng Giọng hát đã thu</span>
+                <strong id="val-mic-gain" class="mono" style="color:var(--coral);">100%</strong>
+              </div>
+              <input id="fader-mic-gain" class="fader coral" type="range" min="0" max="180" value="100" />
+            </div>
+
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Độ vang phòng thu (Hall Reverb)</span>
+                <strong id="val-reverb" class="mono" style="color:var(--sky);">25%</strong>
+              </div>
+              <input id="fader-reverb" class="fader sky" type="range" min="0" max="80" value="25" />
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Bù độ trễ tai nghe / Bluetooth</span>
+                <strong id="val-mic-offset" class="mono" style="color:var(--amber);">0 ms</strong>
+              </div>
+              <input id="fader-mic-offset" class="fader" type="range" min="-200" max="200" step="10" value="0" />
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-top:14px;">
+            <button id="btn-preview-rec" class="secondary-btn" style="flex:1;" type="button" disabled>▶ Nghe lại với Beat</button>
+            <button id="btn-clear-rec" class="danger-btn" type="button" disabled>Xóa bản thu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: EXPORT WAV LOSSLESS & AI SERVER SETUP -->
+      <section id="tab-export" class="tab-panel" aria-label="Xuất file Lossless và Cài đặt AI Server">
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Xuất WAV Lossless (Không nén)</h2>
+            <span class="tag emerald">Uncompressed PCM</span>
+          </div>
+
+          <div style="display:flex;gap:8px;margin-bottom:12px;">
+            <button id="bit-24-btn" class="secondary-btn active" style="flex:1;" type="button">24-bit Studio WAV</button>
+            <button id="bit-16-btn" class="secondary-btn" style="flex:1;" type="button">16-bit CD WAV</button>
+          </div>
+
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-secondary);margin-bottom:12px;cursor:pointer;">
+            <input id="export-trim-checkbox" type="checkbox" style="width:18px;height:18px;accent-color:var(--amber);" />
+            <span>Chỉ xuất đoạn đã cắt <strong>A–B</strong> (làm nhạc chuông / TikTok)</span>
+          </label>
+
+          <div class="export-option">
+            <div>
+              <strong>Beat / Instrumental thuần</strong>
+              <span>Giữ nguyên Bass, Trống, Stereo — cắt sạch Vocal</span>
+            </div>
+            <button class="secondary-btn active" type="button" data-export="beat">Tải WAV</button>
+          </div>
+
+          <div class="export-option">
+            <div>
+              <strong>Vocal Acapella thuần</strong>
+              <span>Chỉ giữ giọng hát đã tách</span>
+            </div>
+            <button class="secondary-btn" type="button" data-export="vocal">Tải WAV</button>
+          </div>
+
+          <div class="export-option" style="margin-bottom:0;">
+            <div>
+              <strong>Bản phối hiện tại (Custom Mix)</strong>
+              <span>Gồm Mixer + Pitch/Tempo + Giọng thu Mic của bạn</span>
+            </div>
+            <button class="secondary-btn" type="button" data-export="mix">Tải WAV</button>
+          </div>
+        </div>
+
+        <!-- AI Backend Connection -->
+        <div class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">Kết nối AI Phòng Thu &amp; YouTube</h2>
+            <span id="ai-badge" class="tag">Chưa kết nối</span>
+          </div>
+
+          <label class="field-label" for="ai-server-url">URL Backend AI Python (Google Colab / HF Space / Local)</label>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <input id="ai-server-url" class="studio-input" type="url" placeholder="https://xxxx.trycloudflare.com" autocomplete="off" />
+            <button id="test-ai-btn" class="secondary-btn active" type="button">Kết nối</button>
+          </div>
+
+          <label class="field-label" for="ai-model-select">Mô hình AI tách nhạc</label>
+          <select id="ai-model-select" class="studio-input" style="margin-bottom:10px;">
+            <option value="bs_roformer">BS-RoFormer (Sạch #1 cho Vocal / Beat)</option>
+            <option value="htdemucs_ft">Meta HTDemucs v4 Fine-Tuned (4 kênh: Vocal/Drums/Bass/Other)</option>
+            <option value="htdemucs_6s">Meta HTDemucs 6-Stem (+ Guitar &amp; Piano)</option>
+          </select>
+
+          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-secondary);margin-bottom:12px;cursor:pointer;">
+            <input id="ai-residual-checkbox" type="checkbox" checked style="width:18px;height:18px;accent-color:var(--emerald);" />
+            <span><strong>Residual Lossless</strong> (Beat = Gốc − Vocal AI, giữ 100% độ trong gốc)</span>
+          </label>
+
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:11px 12px;font-size:12px;color:var(--ink-secondary);line-height:1.55;">
+            <strong style="color:var(--ink);display:block;margin-bottom:4px;">Cách chạy AI GPU miễn phí 100% (không cần thẻ):</strong>
+            1. Mở notebook GPU miễn phí bên dưới trên <strong>Google Colab</strong>.<br/>
+            2. Chọn <strong>Runtime → Change runtime type → T4 GPU</strong> → bấm <strong>Run all</strong>.<br/>
+            3. Copy đường link <span class="mono">https://...trycloudflare.com</span> dán vào ô trên là tách sạch chuẩn phòng thu &amp; dán link YouTube trực tiếp trên iPhone!
+            <a href="https://colab.research.google.com/github/annguyennguyentrai2901-beep/purestem-studio/blob/main/backend/colab_free_gpu_server.ipynb" target="_blank" rel="noopener noreferrer" class="secondary-btn active" style="width:100%;margin-top:10px;text-decoration:none;">
+              🚀 Mở Google Colab AI GPU Miễn Phí
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation -->
+    <nav class="bottom-nav" aria-label="Điều hướng PureStem Studio">
+      <button class="nav-btn active" data-tab="import" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+        <span>Nhập nhạc</span>
+      </button>
+      <button class="nav-btn" data-tab="studio" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg>
+        <span>Mixer</span>
+      </button>
+      <button class="nav-btn" data-tab="pitch" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        <span>Tone/BPM</span>
+      </button>
+      <button class="nav-btn" data-tab="record" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+        <span>Thu âm</span>
+      </button>
+      <button class="nav-btn" data-tab="export" type="button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+        <span>Xuất &amp; AI</span>
+      </button>
+    </nav>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="./dsp-engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
