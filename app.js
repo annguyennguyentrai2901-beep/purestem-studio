@@ -938,38 +938,56 @@
   }
 
   // Test AI Backend Server Connection
-  async function testAIServer() {
+  async function testAIServer(silent = false) {
     const inp = document.getElementById('ai-server-url');
-    const url = (inp ? inp.value : '').trim().replace(/\/+$/, '');
-    if (!url || !/^https?:\/\//i.test(url)) {
+    const raw = (inp ? inp.value : state.aiServerUrl || '').trim();
+    const match = raw.match(/https?:\/\/[^\s"'<>]+/i);
+    const url = match ? match[0].replace(/\/+$/, '') : '';
+    if (inp && url && inp.value !== url) inp.value = url;
+
+    if (!url) {
       state.aiConnected = false;
       state.aiServerUrl = '';
       saveCfg();
       updateEngineUI();
-      showToast('Đã chuyển về chế độ Offline DSP');
-      return;
+      if (!silent) showToast('Đã chuyển về chế độ Offline DSP');
+      return false;
     }
 
     const btn = document.getElementById('test-ai-btn');
     if (btn) btn.textContent = 'Đang kiểm...';
-    try {
-      const res = await fetch(`${url}/api/health`);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const info = await res.json();
-      state.aiServerUrl = url;
-      state.aiConnected = true;
-      saveCfg();
-      updateEngineUI();
-      showToast(`Đã kết nối AI Server (${info.device || 'GPU'} • ${info.models ? info.models.join(', ') : 'Ready'})`);
-    } catch {
-      state.aiConnected = false;
-      state.aiServerUrl = url;
-      saveCfg();
-      updateEngineUI();
-      showToast('Không kết nối được AI Server — kiểm tra URL Colab/Server đã chạy chưa');
-    } finally {
-      if (btn) btn.textContent = 'Kết nối';
+
+    let lastErr = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 9000);
+        const res = await fetch(`${url}/api/health`, { mode: 'cors', signal: ctrl.signal });
+        clearTimeout(tid);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const info = await res.json();
+        state.aiServerUrl = url;
+        state.aiConnected = true;
+        saveCfg();
+        updateEngineUI();
+        if (btn) btn.textContent = 'Kết nối';
+        showToast(`Đã kết nối AI Server (${info.device || 'GPU'})`);
+        return true;
+      } catch (err) {
+        lastErr = err && err.name === 'AbortError' ? 'Hết thời gian chờ (Colab bị tạm dừng)' : (err?.message || 'Lỗi mạng/DNS');
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+      }
     }
+
+    state.aiConnected = false;
+    state.aiServerUrl = url;
+    saveCfg();
+    updateEngineUI();
+    if (btn) btn.textContent = 'Kết nối';
+    if (!silent) {
+      showToast(`Chưa nối được (${lastErr}). Đảm bảo ô số 2 trên Colab đang chạy và hiện ✅ SẴN SÀNG`);
+    }
+    return false;
   }
 
   function bindEvents() {
@@ -1242,7 +1260,7 @@
     });
 
     // AI Backend Controls
-    document.getElementById('test-ai-btn')?.addEventListener('click', testAIServer);
+    document.getElementById('test-ai-btn')?.addEventListener('click', () => testAIServer(false));
     document.getElementById('ai-model-select')?.addEventListener('change', (e) => {
       state.aiModel = e.target.value;
       saveCfg();
@@ -1255,6 +1273,12 @@
 
   // Init
   loadCfg();
+  const params = new URLSearchParams(window.location.search);
+  const aiFromQuery = params.get('ai');
+  if (aiFromQuery && /^https?:\/\//i.test(aiFromQuery.trim())) {
+    state.aiServerUrl = aiFromQuery.trim().replace(/\/+$/, '');
+    saveCfg();
+  }
   const urlInp = document.getElementById('ai-server-url');
   if (urlInp && state.aiServerUrl) urlInp.value = state.aiServerUrl;
   const modSel = document.getElementById('ai-model-select');
@@ -1271,6 +1295,11 @@
   updateMetadataUI();
   drawWaveform();
   drawSpectrum();
+
+  if (aiFromQuery && state.aiServerUrl) {
+    switchTab('export');
+    testAIServer(false);
+  }
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

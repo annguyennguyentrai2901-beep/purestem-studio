@@ -1,4 +1,4 @@
-const CACHE_NAME = 'purestem-studio-v1';
+const CACHE_NAME = 'purestem-studio-v2';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -24,10 +24,17 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network-first so iPhone PWA always receives updates immediately, with offline cache fallback
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
-  if (event.request.url.includes('/api/')) return;
+  if (event.request.url.includes('/api/') || !event.request.url.startsWith(self.location.origin)) return;
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((res) => {
+        const clone = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
