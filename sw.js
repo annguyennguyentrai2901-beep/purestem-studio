@@ -1,14 +1,12 @@
-const CACHE_NAME = 'purestem-studio-v4';
+const CACHE_NAME = 'purestem-studio-v5';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=4',
-  './browser-ai.js?v=4',
-  './dsp-engine.js?v=4',
-  './app.js?v=4',
-  './manifest.json',
-  './assets/icon-180.png',
-  './assets/icon-192.png'
+  './styles.css?v=5',
+  './browser-ai.js?v=5',
+  './dsp-engine.js?v=5',
+  './app.js?v=5',
+  './manifest.json'
 ];
 
 self.addEventListener('install', (event) => {
@@ -25,11 +23,11 @@ self.addEventListener('activate', (event) => {
           .filter((k) => k.startsWith('purestem-studio-') && k !== CACHE_NAME)
           .map((k) => caches.delete(k))
       )
-    ).then(() => self.clients.claim())
+    )
   );
 });
 
-// Network-first for same-origin app shell; NEVER intercept HuggingFace/jsDelivr ONNX model fetches
+// Network-first for same-origin app shell; NEVER intercept CDN / HuggingFace requests
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (event.request.url.includes('/api/') || !event.request.url.startsWith(self.location.origin)) return;

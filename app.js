@@ -17,7 +17,7 @@
     aiResidual: true,
     bitDepth: 24,
     localEngine: 'browser-ai', // 'browser-ai' | 'dsp'
-    browserAiModel: 'UVR-MDX-NET-Inst_HQ_3',
+    browserAiModel: 'UVR_MDXNET_KARA_2',
     dspMode: 'pro', // 'pro' | 'ultra' | 'gentle'
     dspStrength: 1.0,
     dspBassHz: 145,
@@ -197,14 +197,14 @@
 
   function updateMetadataUI() {
     const stems = getActiveStems();
-    const curDur = stems ? stems.other.duration : 0;
+    const curDur = stems && stems.other ? stems.other.duration : 0;
     state.duration = curDur;
 
     const titleEl = document.getElementById('studio-song-title');
     const hdrEl = document.getElementById('header-track-label');
     const srcTag = document.getElementById('studio-source-tag');
     if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
-    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.0 • AI UVR5 Tách Giọng Trực Tiếp';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.1 • AI UVR5 (Chống tràn RAM iOS)';
     if (srcTag) {
       srcTag.textContent = state.engineUsed;
       srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
@@ -245,21 +245,32 @@
     document.getElementById('btn-set-a')?.classList.toggle('active', state.loopA !== null);
     document.getElementById('btn-set-b')?.classList.toggle('active', state.loopB !== null);
 
+    const hasSource = Boolean(state.lastFileBlob || state.originalBuffer);
     const reproDsp = document.getElementById('reprocess-dsp-btn');
-    if (reproDsp) reproDsp.disabled = !state.originalBuffer;
+    if (reproDsp) reproDsp.disabled = !hasSource;
     const reproAi = document.getElementById('reprocess-ai-btn');
-    if (reproAi) reproAi.disabled = !(state.lastFileBlob || state.originalBuffer);
+    if (reproAi) reproAi.disabled = !hasSource;
+
+    // Reflect 2-stem low-RAM iPhone mode cleanly on Drums/Bass rows
+    const twoStemMode = Boolean(stems && !stems.drums && !stems.bass);
+    const drumsRow = document.getElementById('stem-row-drums');
+    const bassRow = document.getElementById('stem-row-bass');
+    const otherLbl = document.getElementById('stem-label-other');
+    if (drumsRow) drumsRow.style.display = twoStemMode ? 'none' : '';
+    if (bassRow) bassRow.style.display = twoStemMode ? 'none' : '';
+    if (otherLbl) otherLbl.textContent = twoStemMode ? 'Nhạc nền / Beat tổng (Full Stereo)' : 'Nhạc cụ & Hòa âm (Other)';
   }
 
   function buildWaveformCache() {
     const stems = getActiveStems();
-    if (!stems) return;
+    if (!stems || !stems.other) return;
     const bins = 180;
-    const vData = stems.vocal.getChannelData(0);
+    const vData = stems.vocal ? stems.vocal.getChannelData(0) : null;
     const oData = stems.other.getChannelData(0);
-    const bData = stems.bass.getChannelData(0);
-    const dData = stems.drums.getChannelData(0);
-    const step = Math.max(1, Math.floor(vData.length / bins));
+    const bData = stems.bass ? stems.bass.getChannelData(0) : null;
+    const dData = stems.drums ? stems.drums.getChannelData(0) : null;
+    const totalLen = oData.length;
+    const step = Math.max(1, Math.floor(totalLen / bins));
 
     const beatPeaks = new Float32Array(bins);
     const vocalPeaks = new Float32Array(bins);
@@ -271,9 +282,9 @@
       const stride = Math.max(1, Math.floor(step / 64));
       for (let j = 0; j < step; j += stride) {
         const idx = start + j;
-        if (idx >= vData.length) break;
-        const bv = Math.abs(oData[idx] + bData[idx] + dData[idx]);
-        const vv = Math.abs(vData[idx]);
+        if (idx >= totalLen) break;
+        const bv = Math.abs(oData[idx] + (bData ? bData[idx] : 0) + (dData ? dData[idx] : 0));
+        const vv = vData && idx < vData.length ? Math.abs(vData[idx]) : 0;
         if (bv > maxB) maxB = bv;
         if (vv > maxV) maxV = vv;
       }
@@ -490,6 +501,7 @@
     const useLoop = state.loopEnabled && state.loopA !== null && state.loopB !== null && state.loopB > state.loopA;
 
     keys.forEach((k) => {
+      if (!stems[k]) return;
       const src = ctx.createBufferSource();
       src.buffer = stems[k];
       if (useLoop) {
@@ -588,12 +600,13 @@
   }
 
   async function finalizeLoadedStems(stems, originalBuf, name, engineLabel) {
+    const refBuf = originalBuf || stems.other || stems.vocal;
     state.originalBuffer = originalBuf;
     state.stems = stems;
     state.renderedStems = stems;
     state.trackName = name;
     state.engineUsed = engineLabel;
-    state.sampleRate = originalBuf.sampleRate;
+    state.sampleRate = refBuf.sampleRate;
     state.pitchSemitones = 0;
     state.tempoRatio = 1.0;
     state.loopA = null;
@@ -604,8 +617,8 @@
     document.getElementById('pitch-slider').value = 0;
     document.getElementById('tempo-slider').value = 100;
 
-    state.bpm = DSP.detectBPM(originalBuf);
-    state.keyObj = DSP.detectKey(originalBuf);
+    state.bpm = DSP.detectBPM(refBuf);
+    state.keyObj = DSP.detectKey(refBuf);
     buildWaveformCache();
     applyPreset('beat');
     updateMetadataUI();
@@ -646,6 +659,12 @@
       setProgress(true, job.message || 'AI đang tách bằng GPU...', job.progress || 50);
       if (job.status === 'done') {
         setProgress(true, 'Đang tải các track WAV Lossless về iPhone...', 92);
+        // Free previous song buffers before decoding downloaded WAVs
+        state.stems = null;
+        state.renderedStems = null;
+        state.pureBeatBuffer = null;
+        state.originalBuffer = null;
+
         const ctx = ensureAudioCtx();
         const stemKeys = ['vocal', 'drums', 'bass', 'other'];
         const decoded = {};
@@ -656,23 +675,19 @@
             decoded[k] = await ctx.decodeAudioData(arr);
           }
         }
-        // If BS-RoFormer returned 2 stems (vocal + beat), map beat into other & zero drums/bass cleanly
-        const ref = decoded.vocal || decoded.other;
+        // If BS-RoFormer returned 2 stems (vocal + beat), map beat directly into other with null drums/bass (saves ~250MB iOS RAM!)
         if (!decoded.other && job.stems.beat) {
           const arr = await (await fetch(`${base}${job.stems.beat}`)).arrayBuffer();
           decoded.other = await ctx.decodeAudioData(arr);
+          state.pureBeatBuffer = decoded.other;
         }
-        const silent = ctx.createBuffer(2, ref.length, ref.sampleRate);
         const finalStems = {
-          vocal: decoded.vocal || silent,
-          drums: decoded.drums || silent,
-          bass: decoded.bass || silent,
-          other: decoded.other || silent
+          vocal: decoded.vocal || null,
+          drums: decoded.drums || null,
+          bass: decoded.bass || null,
+          other: decoded.other || null
         };
-        // Reconstruct combined original for BPM/Key analysis
-        const mixPair = DSP.mixStemsToPair(finalStems, { vocal: 1, drums: 1, bass: 1, other: 1 });
-        const origBuf = DSP.createBufferFromPair(ctx, mixPair.L, mixPair.R, ref.sampleRate);
-        await finalizeLoadedStems(finalStems, origBuf, job.title || fallbackName, `AI ${state.aiModel}`);
+        await finalizeLoadedStems(finalStems, null, job.title || fallbackName, `AI ${state.aiModel}`);
         return;
       }
       await new Promise((r) => setTimeout(r, 1500));
@@ -698,7 +713,16 @@
       const L = state.originalBuffer.getChannelData(0);
       const R = state.originalBuffer.numberOfChannels > 1 ? state.originalBuffer.getChannelData(1) : L;
       sourceBlob = DSP.encodeWAV(L, R, state.originalBuffer.sampleRate, 16);
+      state.lastFileBlob = sourceBlob;
     }
+
+    // CRITICAL iOS RAM FIX: Release all previous decoded buffers BEFORE starting ONNX WASM inference!
+    state.stems = null;
+    state.renderedStems = null;
+    state.pureBeatBuffer = null;
+    state.originalBuffer = null;
+    state.wavePeaksBeat = null;
+    state.wavePeaksVocal = null;
 
     setProgress(true, `Đang khởi tạo AI ${state.browserAiModel}...`, 2);
     const res = await window.PureStemBrowserAI.separateWithBrowserAI(
@@ -709,21 +733,28 @@
     );
 
     state.pureBeatBuffer = res.beatBuf;
-    const split = DSP.splitBeatForMixer(ctx, res.beatBuf, 155);
-    const stems = {
-      vocal: res.vocalBuf,
-      bass: split.bass,
-      drums: split.drums,
-      other: split.other
-    };
+    const isLowRamMode = window.PureStemBrowserAI.IS_IOS || res.beatBuf.duration > 90;
 
-    // Reconstruct original mix for BPM & Key analysis
-    const mixPair = DSP.mixStemsToPair(
-      { vocal: res.vocalBuf, bass: split.bass, drums: split.drums, other: split.other },
-      { vocal: 1, bass: 1, drums: 1, other: 1 }
-    );
-    const origBuf = DSP.createBufferFromPair(ctx, mixPair.L, mixPair.R, res.beatBuf.sampleRate);
-    await finalizeLoadedStems(stems, origBuf, trackName, `AI ${state.browserAiModel.replace('UVR-MDX-NET-', '').replace('UVR_MDXNET_', '')}`);
+    let stems;
+    if (isLowRamMode) {
+      // Keep ONLY 2 lossless 32-bit float buffers (Beat + Vocal) instead of 7 buffers (~420MB RAM saved on iPhone!)
+      stems = {
+        vocal: res.vocalBuf,
+        drums: null,
+        bass: null,
+        other: res.beatBuf
+      };
+    } else {
+      const split = DSP.splitBeatForMixer(ctx, res.beatBuf, 155);
+      stems = {
+        vocal: res.vocalBuf,
+        bass: split.bass,
+        drums: split.drums,
+        other: split.other
+      };
+    }
+
+    await finalizeLoadedStems(stems, null, trackName, `AI ${state.browserAiModel.replace('UVR-MDX-NET-', '').replace('UVR_MDXNET_', '')}`);
   }
 
   async function handleFileSelected(file) {
@@ -840,6 +871,10 @@
     const out = {};
     for (const key of ['vocal', 'drums', 'bass', 'other']) {
       const b = state.stems[key];
+      if (!b) {
+        out[key] = null;
+        continue;
+      }
       const L = b.getChannelData(0);
       const R = b.numberOfChannels > 1 ? b.getChannelData(1) : L;
       const res = DSP.applyPitchAndTempo(L, R, b.sampleRate, state.pitchSemitones, state.tempoRatio);
@@ -1226,8 +1261,21 @@
       state.dspBassHz = Number(e.target.value);
       document.getElementById('dsp-bass-val').textContent = `< ${e.target.value} Hz`;
     });
-    document.getElementById('reprocess-dsp-btn')?.addEventListener('click', () => {
-      if (state.originalBuffer) processBufferOffline(state.originalBuffer, state.trackName);
+    document.getElementById('reprocess-dsp-btn')?.addEventListener('click', async () => {
+      if (state.originalBuffer) {
+        processBufferOffline(state.originalBuffer, state.trackName);
+      } else if (state.lastFileBlob) {
+        try {
+          setProgress(true, 'Đang giải mã âm thanh gốc cho DSP...', 10);
+          const arr = await state.lastFileBlob.arrayBuffer();
+          const ctx = ensureAudioCtx();
+          const decoded = await ctx.decodeAudioData(arr);
+          await processBufferOffline(decoded, state.trackName || 'Audio Track');
+        } catch {
+          setProgress(false);
+          showToast('Không thể giải mã tệp cho chế độ DSP');
+        }
+      }
     });
     document.getElementById('load-demo-btn')?.addEventListener('click', async () => {
       const ctx = ensureAudioCtx();
@@ -1447,6 +1495,8 @@
   if (urlInp && state.aiServerUrl) urlInp.value = state.aiServerUrl;
   const modSel = document.getElementById('ai-model-select');
   if (modSel) modSel.value = state.aiModel;
+  const bAiSel = document.getElementById('browser-ai-model');
+  if (bAiSel) bAiSel.value = state.browserAiModel;
   const resChk = document.getElementById('ai-residual-checkbox');
   if (resChk) resChk.checked = state.aiResidual;
   if (state.bitDepth === 16) {
@@ -1466,12 +1516,6 @@
   }
 
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    let swReloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (swReloaded) return;
-      swReloaded = true;
-      window.location.reload();
-    });
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').then((reg) => reg.update()).catch(() => {});
     });

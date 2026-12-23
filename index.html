@@ -12,11 +12,11 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
   <script type="importmap">
   {
     "imports": {
-      "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/ort.all.min.mjs"
+      "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.29.0/dist/ort.wasm.min.mjs"
     }
   }
   </script>
@@ -37,7 +37,7 @@
         </div>
         <div style="min-width:0;">
           <h1 class="brand-title">PureStem Studio</h1>
-          <div id="header-track-label" class="brand-sub">v4.0 • AI UVR5 Tách Giọng Trực Tiếp</div>
+          <div id="header-track-label" class="brand-sub">v4.1 • AI UVR5 (Chống tràn RAM iOS)</div>
         </div>
       </div>
 
@@ -133,13 +133,13 @@
           <div id="eng-ai-pane">
             <label class="field-label" for="browser-ai-model">Mô hình AI chạy trực tiếp trên iPhone (không cần server)</label>
             <select id="browser-ai-model" class="studio-input" style="margin-bottom:8px;">
-              <option value="UVR-MDX-NET-Inst_HQ_3">Inst HQ 3 — Beat siêu sạch #1 (66 MB)</option>
+              <option value="UVR_MDXNET_KARA_2" selected>Karaoke 2 — Tối ưu chống văng iPhone (30 MB)</option>
+              <option value="UVR-MDX-NET-Inst_HQ_3">Inst HQ 3 — Xóa cả giọng bè • iPhone đời mới / PC (66 MB)</option>
               <option value="UVR-MDX-NET-Voc_FT">Voc FT — Cắt sạch giọng chính + bè (66 MB)</option>
               <option value="Kim_Vocal_2">Kim Vocal 2 — Chuẩn phòng thu UVR (66 MB)</option>
-              <option value="UVR_MDXNET_KARA_2">Karaoke 2 — Nhẹ &amp; nhanh cho iPhone (30 MB)</option>
             </select>
             <p style="margin:0 0 10px;font-size:11.5px;color:var(--ink-secondary);line-height:1.5;">
-              Chạy <strong>AI Ultimate Vocal Remover (ONNX WebGPU/WASM)</strong> trực tiếp trên máy bạn. Lần đầu tải mô hình 1 lần rồi lưu vĩnh viễn trên iPhone — xóa sạch cả giọng chính, bè stereo &amp; tiếng vang!
+              Chạy <strong>AI Ultimate Vocal Remover (WASM cắt đoạn 30s chống tràn RAM)</strong> trực tiếp trên iPhone, lưu sẵn mô hình sau lần đầu. Với bài dài có nhiều giọng bè, bạn cũng có thể dùng <strong>AI GPU miễn phí (BS-RoFormer)</strong> ở tab <strong>Xuất &amp; AI</strong>.
             </p>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
               <button id="reprocess-ai-btn" class="secondary-btn" style="min-width:0;" type="button" disabled>🧠 Tách lại bằng AI</button>
@@ -279,7 +279,7 @@
           </div>
 
           <!-- Drums Fader -->
-          <div class="stem-row">
+          <div id="stem-row-drums" class="stem-row">
             <div class="stem-top">
               <div class="stem-name">
                 <span class="stem-dot" style="background:var(--amber);"></span>
@@ -295,7 +295,7 @@
           </div>
 
           <!-- Bass Fader -->
-          <div class="stem-row">
+          <div id="stem-row-bass" class="stem-row">
             <div class="stem-top">
               <div class="stem-name">
                 <span class="stem-dot" style="background:var(--emerald);"></span>
@@ -315,7 +315,7 @@
             <div class="stem-top">
               <div class="stem-name">
                 <span class="stem-dot" style="background:var(--sky);"></span>
-                <span>Nhạc cụ &amp; Hòa âm (Other)</span>
+                <span id="stem-label-other">Nhạc cụ &amp; Hòa âm (Other)</span>
               </div>
               <div class="stem-actions">
                 <span id="val-other" class="mono" style="font-size:12px;color:var(--ink-secondary);min-width:38px;text-align:right;">100%</span>
@@ -562,8 +562,8 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script type="module" src="./browser-ai.js?v=4"></script>
-  <script src="./dsp-engine.js?v=4"></script>
-  <script src="./app.js?v=4"></script>
+  <script type="module" src="./browser-ai.js?v=5"></script>
+  <script src="./dsp-engine.js?v=5"></script>
+  <script src="./app.js?v=5"></script>
 </body>
 </html>
