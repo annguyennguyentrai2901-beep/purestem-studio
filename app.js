@@ -150,6 +150,20 @@
     if (fill) fill.style.width = `${pct}%`;
   }
 
+  function setImportAlert(msg = '', isWarning = false) {
+    const el = document.getElementById('import-alert');
+    if (!el) return;
+    if (!msg) {
+      el.style.display = 'none';
+      el.textContent = '';
+      return;
+    }
+    el.style.display = 'block';
+    el.style.background = isWarning ? 'rgba(229, 154, 56, 0.14)' : 'rgba(232, 93, 74, 0.14)';
+    el.style.borderColor = isWarning ? 'rgba(229, 154, 56, 0.45)' : 'rgba(232, 93, 74, 0.45)';
+    el.textContent = msg;
+  }
+
   function switchTab(tab) {
     state.activeTab = tab;
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
@@ -204,7 +218,7 @@
     const hdrEl = document.getElementById('header-track-label');
     const srcTag = document.getElementById('studio-source-tag');
     if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
-    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.2 • AI UVR5 (Ổn định iPhone)';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.3 • AI UVR5 + Giải mã MP4/MOV iPhone';
     if (srcTag) {
       srcTag.textContent = state.engineUsed;
       srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
@@ -695,25 +709,24 @@
   }
 
   // Real On-Device Neural Network AI Separation (UVR5 MDX-Net via ONNX Runtime Web)
-  async function processWithBrowserAI(fileOrBlob, trackName) {
+  async function processWithBrowserAI(fileOrAudioBuf, trackName) {
     const ctx = ensureAudioCtx();
     stopPlayback(true);
     switchTab('import');
 
     if (!window.PureStemBrowserAI) {
-      // Wait briefly if ES module is still initializing
       await new Promise((r) => setTimeout(r, 400));
     }
     if (!window.PureStemBrowserAI) {
       throw new Error('Trình duyệt chưa nạp được mô-đun AI ONNX');
     }
 
-    let sourceBlob = fileOrBlob;
-    if (!sourceBlob && state.originalBuffer) {
-      const L = state.originalBuffer.getChannelData(0);
-      const R = state.originalBuffer.numberOfChannels > 1 ? state.originalBuffer.getChannelData(1) : L;
-      sourceBlob = DSP.encodeWAV(L, R, state.originalBuffer.sampleRate, 16);
-      state.lastFileBlob = sourceBlob;
+    let sourceInput = fileOrAudioBuf;
+    if (!sourceInput && state.originalBuffer) {
+      sourceInput = state.originalBuffer;
+    }
+    if (!sourceInput && state.lastFileBlob) {
+      sourceInput = state.lastFileBlob;
     }
 
     // CRITICAL iOS RAM FIX: Release all previous decoded buffers BEFORE starting ONNX WASM inference!
@@ -724,10 +737,10 @@
     state.wavePeaksBeat = null;
     state.wavePeaksVocal = null;
 
-    setProgress(true, `Đang khởi tạo AI ${state.browserAiModel}...`, 2);
+    setProgress(true, `Đang khởi tạo AI ${state.browserAiModel}...`, 4);
     const res = await window.PureStemBrowserAI.separateWithBrowserAI(
       ctx,
-      sourceBlob,
+      sourceInput,
       state.browserAiModel,
       (msg, pct) => setProgress(true, msg, pct)
     );
@@ -754,21 +767,30 @@
       };
     }
 
+    setImportAlert('');
     await finalizeLoadedStems(stems, null, trackName, `AI ${state.browserAiModel.replace('UVR-MDX-NET-', '').replace('UVR_MDXNET_', '')}`);
   }
 
   async function handleFileSelected(file) {
     if (!file) return;
-    const cleanName = file.name.replace(/\.[^.]+$/, '');
+    const cleanName = (file.name || 'Audio Track').replace(/\.[^.]+$/, '');
+    const sizeMB = ((file.size || 0) / (1024 * 1024)).toFixed(1);
     state.lastFileBlob = file;
     state.pureBeatBuffer = null;
-    ensureAudioCtx();
+
+    // Immediately paint visible progress BEFORE any async work so iOS Safari never looks frozen/unresponsive!
+    setImportAlert('');
+    switchTab('import');
+    setProgress(true, `Đã nhận “${file.name}” (${sizeMB} MB) — đang chuẩn bị...`, 3);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const ctx = ensureAudioCtx();
 
     // Priority 1: Cloud / Colab GPU AI Server (BS-RoFormer / HTDemucs) if connected
     if (state.aiConnected && state.aiServerUrl) {
       try {
         stopPlayback(true);
-        setProgress(true, 'Đang gửi file gốc lên AI Server GPU...', 12);
+        setProgress(true, `Đang gửi “${file.name}” lên AI Server GPU...`, 12);
         const fd = new FormData();
         fd.append('file', file);
         fd.append('model', state.aiModel);
@@ -783,32 +805,58 @@
         await pollAIJob(data.job_id, cleanName);
         return;
       } catch (err) {
-        showToast(`AI Server lỗi (${err.message}) — chuyển sang AI trực tiếp trên iPhone`);
+        showToast(`AI Server lỗi (${err.message}) — chuyển sang tách trực tiếp trên máy`);
       }
+    }
+
+    // Step A: Universal MP4 / MOV / Audio decoding ONCE (Mediabunny streaming WebCodecs + native decodeAudioData)
+    let decodedBuf = null;
+    try {
+      const targetRate = state.localEngine === 'browser-ai' ? 44100 : null;
+      if (window.PureStemBrowserAI && typeof window.PureStemBrowserAI.decodeAudioFile === 'function') {
+        decodedBuf = await window.PureStemBrowserAI.decodeAudioFile(
+          ctx,
+          file,
+          (msg, pct) => setProgress(true, msg, pct),
+          targetRate
+        );
+      } else {
+        setProgress(true, 'Đang giải mã âm thanh gốc...', 10);
+        const arr = await file.arrayBuffer();
+        decodedBuf = await ctx.decodeAudioData(arr);
+      }
+    } catch (err) {
+      console.error('File decode error:', err);
+      setProgress(false);
+      const errMsg = (err && err.message) ? err.message : String(err || 'EncodingError');
+      setImportAlert(
+        `Không thể đọc âm thanh từ tệp “${file.name}” (${sizeMB} MB, ${file.type || 'không rõ định dạng'}): ${errMsg}. ` +
+        `Mẹo: Nếu video tải từ TikTok/iCloud chưa tải đủ về máy, hãy lưu hẳn video vào ứng dụng Ảnh/Tệp hoặc đổi sang M4A/MP3/WAV rồi thử lại nhé.`
+      );
+      showToast('Không thể giải mã tệp MP4/âm thanh này');
+      return;
     }
 
     // Priority 2: Real On-Device UVR5 Neural Network AI (Default — 98% vocal removal, zero server!)
     if (state.localEngine === 'browser-ai') {
       try {
-        await processWithBrowserAI(file, cleanName);
+        await processWithBrowserAI(decodedBuf, cleanName);
         return;
       } catch (err) {
         console.error('Browser AI error:', err);
-        setProgress(false);
-        showToast(`AI trên máy gặp lỗi (${err.message}). Thử model nhẹ hơn (Karaoke 2 - 30MB) hoặc DSP Nhanh`);
+        const errMsg = (err && err.message) ? err.message : String(err || 'Lỗi AI');
+        setImportAlert(`AI trên máy gặp lỗi (${errMsg}) — đang tự chuyển sang tách nhanh DSP...`, true);
+        showToast(`AI lỗi (${errMsg}) — đang chuyển sang DSP Nhanh`);
       }
     }
 
-    // Priority 3: Fast Offline STFT DSP
+    // Priority 3: Fast Offline STFT DSP (reuses decodedBuf without reading the MP4 a second time!)
     try {
-      setProgress(true, 'Đang giải mã âm thanh gốc (MP4/WAV/FLAC/MP3)...', 10);
-      const arr = await file.arrayBuffer();
-      const ctx = ensureAudioCtx();
-      const decoded = await ctx.decodeAudioData(arr);
-      await processBufferOffline(decoded, cleanName);
+      await processBufferOffline(decodedBuf, cleanName);
     } catch (err) {
       setProgress(false);
-      showToast('Không thể giải mã tệp này trên trình duyệt — thử WAV/MP3/M4A/MP4');
+      setImportAlert(`Lỗi xử lý âm thanh: ${(err && err.message) || err}`);
+      showToast('Lỗi khi xử lý tệp âm thanh');
     }
   }
 
@@ -1152,16 +1200,26 @@
       srcFilePane.style.display = 'none';
     });
 
-    // File Upload & Drag/Drop
+    // File Upload & Drag/Drop (native <label> + iOS-safe value reset BEFORE picker opens, never inside change!)
     const fileInput = document.getElementById('audio-file-input');
+    const anyFileInput = document.getElementById('audio-any-input');
     const dropZone = document.getElementById('drop-zone');
-    document.getElementById('pick-file-btn')?.addEventListener('click', () => fileInput?.click());
-    fileInput?.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files[0]) {
-        handleFileSelected(e.target.files[0]);
-        e.target.value = '';
-      }
-    });
+
+    const bindFileInput = (inp) => {
+      if (!inp) return;
+      inp.addEventListener('click', () => {
+        // Clear BEFORE opening iOS picker so selecting the same file again still fires change,
+        // without invalidating the iOS sandbox File handle right after selection!
+        inp.value = '';
+      });
+      inp.addEventListener('change', (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (f) handleFileSelected(f);
+      });
+    };
+    bindFileInput(fileInput);
+    bindFileInput(anyFileInput);
+
     dropZone?.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
     dropZone?.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
     dropZone?.addEventListener('drop', (e) => {
@@ -1223,10 +1281,13 @@
       if (engDspPane) engDspPane.style.display = 'none';
       updateEngineUI();
       try {
-        await processWithBrowserAI(state.lastFileBlob, state.trackName || 'Audio Track');
+        setImportAlert('');
+        await processWithBrowserAI(state.lastFileBlob || state.originalBuffer, state.trackName || 'Audio Track');
       } catch (err) {
         setProgress(false);
-        showToast(`Lỗi AI trên máy (${err.message}) — thử chọn model Karaoke 2 (30 MB)`);
+        const msg = (err && err.message) ? err.message : String(err);
+        setImportAlert(`Lỗi AI trên máy (${msg}). Thử chọn model Karaoke 2 (30 MB) hoặc dùng DSP Nhanh / Colab GPU.`);
+        showToast(`Lỗi AI trên máy (${msg})`);
       }
     };
     document.getElementById('reprocess-ai-btn')?.addEventListener('click', runQuickBrowserAI);
@@ -1266,13 +1327,16 @@
         processBufferOffline(state.originalBuffer, state.trackName);
       } else if (state.lastFileBlob) {
         try {
+          setImportAlert('');
           setProgress(true, 'Đang giải mã âm thanh gốc cho DSP...', 10);
-          const arr = await state.lastFileBlob.arrayBuffer();
           const ctx = ensureAudioCtx();
-          const decoded = await ctx.decodeAudioData(arr);
+          const decoded = window.PureStemBrowserAI && typeof window.PureStemBrowserAI.decodeAudioFile === 'function'
+            ? await window.PureStemBrowserAI.decodeAudioFile(ctx, state.lastFileBlob, (m, p) => setProgress(true, m, p), null)
+            : await ctx.decodeAudioData(await state.lastFileBlob.arrayBuffer());
           await processBufferOffline(decoded, state.trackName || 'Audio Track');
-        } catch {
+        } catch (err) {
           setProgress(false);
+          setImportAlert(`Không thể giải mã tệp cho chế độ DSP: ${(err && err.message) || err}`);
           showToast('Không thể giải mã tệp cho chế độ DSP');
         }
       }
