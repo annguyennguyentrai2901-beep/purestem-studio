@@ -4,8 +4,11 @@
  * - Revokes ONNX model Blob URL immediately after loadModel() and releases InferenceSession BEFORE allocating secondary buffer
  * - Keeps Beat & Vocal at full 32-bit float Lossless precision (no intermediate 16-bit WAV round-trip!)
  */
-const IS_IOS = /iP(ad|hone|od)/i.test(navigator.userAgent) ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+(function () {
+  'use strict';
+
+  const IS_IOS = /iP(ad|hone|od)/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const MODEL_META = {
   'UVR_MDXNET_KARA_2': {
@@ -223,8 +226,9 @@ async function separateWithBrowserAI(audioCtx, fileOrWavBlob, modelName = 'UVR_M
   return { beatBuf, vocalBuf, modelName, label: meta.label };
 }
 
-window.PureStemBrowserAI = {
-  IS_IOS,
-  MODEL_META,
-  separateWithBrowserAI
-};
+  window.PureStemBrowserAI = {
+    IS_IOS,
+    MODEL_META,
+    separateWithBrowserAI
+  };
+})();

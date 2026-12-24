@@ -204,7 +204,7 @@
     const hdrEl = document.getElementById('header-track-label');
     const srcTag = document.getElementById('studio-source-tag');
     if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
-    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.1 • AI UVR5 (Chống tràn RAM iOS)';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.2 • AI UVR5 (Ổn định iPhone)';
     if (srcTag) {
       srcTag.textContent = state.engineUsed;
       srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
@@ -1513,11 +1513,5 @@
   if (aiFromQuery && state.aiServerUrl) {
     switchTab('export');
     testAIServer(false);
-  }
-
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').then((reg) => reg.update()).catch(() => {});
-    });
   }
 })();
