@@ -2,6 +2,7 @@
   'use strict';
 
   const DSP = window.PureStemDSP;
+  const LYRICS = window.PureStemLyrics;
   const CFG_KEY = 'purestem_studio_cfg_v1';
 
   let audioCtx = null;
@@ -63,15 +64,33 @@
     wavePeaksBeat: null,
     wavePeaksVocal: null,
 
-    // Mic Recording
+    // Live Karaoke Lyrics
+    lyrics: [],
+    lyricSynced: false,
+    lyricTitle: '',
+    lyricOffsetSec: 0,
+
+    // Mic Recording & Smart Voice AI Studio
+    recMode: 'auto', // 'auto' | 'manual'
+    aiVocalStyle: 'studio', // 'natural' | 'studio' | 'stage'
+    abCompareRaw: false,
+    voiceProfile: null,
     isRecording: false,
     mediaRecorder: null,
     micStream: null,
     micAnalyser: null,
     micChunks: [],
     micBuffer: null,
+    micProcessedBuffer: null,
+    micStartSec: 0,
     micGain: 1.0,
-    reverbAmount: 0.25,
+    reverbAmount: 0.26,
+    manualVocal: {
+      warmthDb: 1.5,
+      clarityDb: 2.5,
+      compAmount: 0.50,
+      delayMix: 0.08
+    },
     micOffsetMs: 0,
     recStartTime: 0,
     recTimerInterval: null,
@@ -169,6 +188,9 @@
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
     document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     if (tab === 'studio') drawWaveform();
+    if (tab === 'studio' || tab === 'record') {
+      syncKaraokeStages(getCurrentPlayheadSec());
+    }
   }
 
   function updateEngineUI() {
@@ -218,7 +240,7 @@
     const hdrEl = document.getElementById('header-track-label');
     const srcTag = document.getElementById('studio-source-tag');
     if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
-    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v4.3 • AI UVR5 + Giải mã MP4/MOV iPhone';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v5.0 • AI Giọng Hát & Karaoke Live';
     if (srcTag) {
       srcTag.textContent = state.engineUsed;
       srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
@@ -444,6 +466,7 @@
     updatePlayIcon();
     drawWaveform();
     drawSpectrum();
+    syncKaraokeStages(state.playOffsetSec);
     document.getElementById('time-current').textContent = fmtTime(state.playOffsetSec);
   }
 
@@ -532,28 +555,28 @@
       state.gainNodes[k] = g;
     });
 
-    // Attach recorded vocal track if available
+    // Attach recorded vocal track (AI Mastered or Raw Mic for A/B compare)
     if (includeMic && state.micBuffer && !state.isRecording) {
+      const useMaster = !state.abCompareRaw && Boolean(state.micProcessedBuffer);
+      const micBuf = useMaster ? state.micProcessedBuffer : state.micBuffer;
       const mSrc = ctx.createBufferSource();
-      mSrc.buffer = state.micBuffer;
-      const dryGain = ctx.createGain();
-      dryGain.gain.value = state.micGain;
-      mSrc.connect(dryGain);
-      dryGain.connect(analyser);
+      mSrc.buffer = micBuf;
+      const mGain = ctx.createGain();
+      // In Auto AI mode, autoGain is already mastered inside micProcessedBuffer; in Manual/Raw use state.micGain
+      mGain.gain.value = (useMaster && state.recMode === 'auto') ? 1.0 : state.micGain;
+      mSrc.connect(mGain);
+      mGain.connect(analyser);
 
-      if (state.reverbAmount > 0.01 && state.reverbImpulse) {
-        const conv = ctx.createConvolver();
-        conv.buffer = state.reverbImpulse;
-        const wetGain = ctx.createGain();
-        wetGain.gain.value = state.micGain * state.reverbAmount;
-        mSrc.connect(conv);
-        conv.connect(wetGain);
-        wetGain.connect(analyser);
-      }
-
-      const micStart = Math.max(0, offset + state.micOffsetMs / 1000);
-      if (micStart < state.micBuffer.duration) {
-        mSrc.start(0, micStart);
+      const relSec = (offset - state.micStartSec) + (state.micOffsetMs / 1000);
+      if (relSec >= 0) {
+        if (relSec < micBuf.duration) {
+          mSrc.start(ctx.currentTime, relSec);
+          state.micPlaybackNode = mSrc;
+        }
+      } else {
+        // Playhead started before where recording began -> schedule vocal cleanly at the exact moment!
+        const delaySec = -relSec;
+        mSrc.start(ctx.currentTime + delaySec, 0);
         state.micPlaybackNode = mSrc;
       }
     }
@@ -562,6 +585,7 @@
     state.playOffsetSec = offset;
     state.isPlaying = true;
     updatePlayIcon();
+    syncKaraokeStages(offset);
 
     const tick = () => {
       if (!state.isPlaying) return;
@@ -569,6 +593,7 @@
       document.getElementById('time-current').textContent = fmtTime(cur);
       drawWaveform();
       drawSpectrum();
+      syncKaraokeStages(cur);
 
       if (!useLoop && cur >= state.duration - 0.04) {
         stopPlayback(true);
@@ -577,6 +602,177 @@
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
+  }
+
+  /* ============================================================================
+   * LIVE KARAOKE LYRICS SYNC & LRCLIB AUTO-FETCH
+   * ============================================================================ */
+  function syncKaraokeStages(playheadSec) {
+    if (!LYRICS) return;
+    const songSec = (playheadSec * (state.tempoRatio || 1.0)) + (state.lyricOffsetSec || 0);
+    LYRICS.updateStageTime(
+      document.getElementById('mixer-karaoke-stage'),
+      state.lyrics,
+      songSec,
+      document.getElementById('mixer-karaoke-countdown')
+    );
+    LYRICS.updateStageTime(
+      document.getElementById('rec-karaoke-stage'),
+      state.lyrics,
+      songSec,
+      document.getElementById('rec-karaoke-countdown')
+    );
+  }
+
+  function updateLyricOffsetUI() {
+    const label = `${state.lyricOffsetSec >= 0 ? '+' : ''}${state.lyricOffsetSec.toFixed(1)}s`;
+    const el1 = document.getElementById('lyric-offset-val');
+    const el2 = document.getElementById('rec-lyric-offset-val');
+    if (el1) el1.textContent = label;
+    if (el2) el2.textContent = label;
+    syncKaraokeStages(getCurrentPlayheadSec());
+  }
+
+  function seekToLyricTime(lyricTimeSec) {
+    if (!state.duration) return;
+    const rawTarget = (lyricTimeSec - (state.lyricOffsetSec || 0)) / (state.tempoRatio || 1.0);
+    const target = Math.max(0, Math.min(state.duration - 0.1, rawTarget));
+    if (state.isPlaying) {
+      startPlayback(target, !state.isRecording);
+    } else {
+      state.playOffsetSec = target;
+      drawWaveform();
+      document.getElementById('time-current').textContent = fmtTime(target);
+      syncKaraokeStages(target);
+    }
+  }
+
+  function setLoadedLyrics(lrcText, titleLabel = '', isSyncedHint = null) {
+    if (!LYRICS) return;
+    const parsed = LYRICS.parseLRC(lrcText, state.duration || 180);
+    state.lyrics = parsed.lines;
+    state.lyricSynced = isSyncedHint !== null ? isSyncedHint : parsed.synced;
+    state.lyricTitle = titleLabel;
+    state.lyricOffsetSec = 0;
+
+    LYRICS.mountStageLines(document.getElementById('mixer-karaoke-stage'), state.lyrics, seekToLyricTime);
+    LYRICS.mountStageLines(document.getElementById('rec-karaoke-stage'), state.lyrics, seekToLyricTime);
+
+    const tagText = state.lyrics.length === 0
+      ? 'Chưa có lời'
+      : (parsed.synced ? 'Khớp giây ✓' : 'Tự chạy lời');
+    const tagClass = state.lyrics.length === 0
+      ? 'tag'
+      : (parsed.synced ? 'tag emerald' : 'tag amber');
+
+    const t1 = document.getElementById('lyric-sync-tag');
+    const t2 = document.getElementById('rec-lyric-tag');
+    if (t1) { t1.textContent = tagText; t1.className = tagClass; }
+    if (t2) { t2.textContent = tagText; t2.className = tagClass; }
+
+    updateLyricOffsetUI();
+  }
+
+  async function runLyricsSearch(query, autoPickFirst = false) {
+    if (!LYRICS) return;
+    const q = (query || '').trim();
+    const listEl = document.getElementById('lyric-results-list');
+    const t1 = document.getElementById('lyric-sync-tag');
+    const t2 = document.getElementById('rec-lyric-tag');
+
+    if (!q) {
+      if (!autoPickFirst) showToast('Nhập tên bài hát để tìm lời Karaoke');
+      return;
+    }
+
+    if (t1) { t1.textContent = 'Đang tìm lời...'; t1.className = 'tag amber'; }
+    if (t2) { t2.textContent = 'Đang tìm lời...'; t2.className = 'tag amber'; }
+
+    try {
+      const results = await LYRICS.searchLRCLIB(q, state.duration || 0);
+      if (results.length === 0) {
+        if (!autoPickFirst) {
+          showToast('Không tìm thấy lời — thử gõ ngắn gọn tên bài hát hoặc bấm "Dán lời"');
+          if (listEl) { listEl.innerHTML = ''; listEl.classList.remove('open'); }
+        }
+        if (state.lyrics.length === 0) {
+          if (t1) { t1.textContent = 'Nhập tên để tìm'; t1.className = 'tag'; }
+          if (t2) { t2.textContent = 'Nhập tên để tìm'; t2.className = 'tag'; }
+        }
+        return;
+      }
+
+      if (autoPickFirst) {
+        const best = results[0];
+        const lrc = best.syncedLyrics || best.plainLyrics || '';
+        setLoadedLyrics(lrc, `${best.trackName} — ${best.artistName}`);
+        if (listEl) { listEl.innerHTML = ''; listEl.classList.remove('open'); }
+        return;
+      }
+
+      // Render picker list so user chooses exact song version
+      if (listEl) {
+        listEl.innerHTML = '';
+        results.forEach((item) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'lyric-result-item';
+          const durStr = item.duration ? fmtTime(item.duration).slice(0, 5) : '--:--';
+          const hasSync = Boolean(item.syncedLyrics && item.syncedLyrics.trim());
+          btn.innerHTML = `
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:12.5px;font-weight:700;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+              <div style="font-size:11px;color:var(--ink-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+              <span class="mono" style="font-size:11px;color:var(--ink-muted);">${durStr}</span>
+              <span class="tag ${hasSync ? 'emerald' : 'amber'}">${hasSync ? 'Khớp giây' : 'Lời chữ'}</span>
+            </div>
+          `;
+          btn.children[0].children[0].textContent = item.trackName || q;
+          btn.children[0].children[1].textContent = item.artistName || 'Không rõ ca sĩ';
+          btn.addEventListener('click', () => {
+            setLoadedLyrics(item.syncedLyrics || item.plainLyrics || '', `${item.trackName} — ${item.artistName}`);
+            listEl.classList.remove('open');
+            showToast(`Đã nạp lời Karaoke: ${item.trackName}`);
+          });
+          listEl.appendChild(btn);
+        });
+        listEl.classList.add('open');
+      }
+    } catch {
+      if (!autoPickFirst) showToast('Lỗi mạng khi tìm lời — bạn có thể bấm "Dán lời" thủ công');
+      if (state.lyrics.length === 0) {
+        if (t1) { t1.textContent = 'Chưa có lời'; t1.className = 'tag'; }
+        if (t2) { t2.textContent = 'Chưa có lời'; t2.className = 'tag'; }
+      }
+    }
+  }
+
+  function autoLoadLyricsForTrack(trackName, durationSec) {
+    if (!LYRICS) return;
+    const inp = document.getElementById('lyric-search-input');
+    const listEl = document.getElementById('lyric-results-list');
+    if (listEl) { listEl.innerHTML = ''; listEl.classList.remove('open'); }
+
+    if (trackName && trackName.includes('Bình An Ballad')) {
+      if (inp) inp.value = 'Bình An Ballad';
+      setLoadedLyrics(LYRICS.DEMO_LRC, 'Bình An Ballad (Demo)', true);
+      return;
+    }
+
+    const cleaned = LYRICS.cleanQueryFromFilename(trackName);
+    if (inp) inp.value = cleaned;
+    setLoadedLyrics('', '');
+    if (cleaned && cleaned.length >= 2) {
+      runLyricsSearch(cleaned, true);
+    } else {
+      const t1 = document.getElementById('lyric-sync-tag');
+      const t2 = document.getElementById('rec-lyric-tag');
+      if (t1) { t1.textContent = 'Gõ tên bài để tìm'; t1.className = 'tag amber'; }
+      if (t2) { t2.textContent = 'Gõ tên bài để tìm'; t2.className = 'tag amber'; }
+    }
+    void durationSec;
   }
 
   function updateLiveMixerGains() {
@@ -636,6 +832,7 @@
     buildWaveformCache();
     applyPreset('beat');
     updateMetadataUI();
+    autoLoadLyricsForTrack(name, refBuf.duration);
     const boostBar = document.getElementById('mixer-clean-boost');
     if (boostBar) boostBar.style.display = engineLabel.includes('AI') ? 'none' : 'flex';
     setProgress(false);
@@ -943,6 +1140,127 @@
     switchTab('studio');
   }
 
+  /* ============================================================================
+   * SMART VOICE AI STUDIO (AUTO PROFILING + 7-STAGE STUDIO MASTERING)
+   * ============================================================================ */
+  function getBeatRefBuffer() {
+    if (state.pureBeatBuffer) return state.pureBeatBuffer;
+    const stems = getActiveStems();
+    return stems ? (stems.other || stems.drums || stems.bass || null) : null;
+  }
+
+  function renderVoiceProfileCard(profile) {
+    const card = document.getElementById('voice-ai-profile-card');
+    if (!card) return;
+    if (!profile) {
+      card.style.display = 'none';
+      return;
+    }
+    card.style.display = 'block';
+    document.getElementById('voice-type-label').textContent = profile.voiceType || 'Giọng Tự nhiên';
+    document.getElementById('voice-pitch-badge').textContent = profile.medianHz
+      ? `${profile.medianNote} • ${profile.medianHz} Hz`
+      : 'Cân bằng';
+    document.getElementById('voice-traits-text').textContent = `Nhận xét AI: ${(profile.traits || []).join(' • ')}`;
+
+    const sc = profile.scores || { warmth: 75, clarity: 75, stability: 75 };
+    document.getElementById('score-warmth-val').textContent = `${sc.warmth}%`;
+    document.getElementById('score-warmth-bar').style.width = `${sc.warmth}%`;
+    document.getElementById('score-clarity-val').textContent = `${sc.clarity}%`;
+    document.getElementById('score-clarity-bar').style.width = `${sc.clarity}%`;
+    document.getElementById('score-stability-val').textContent = `${sc.stability}%`;
+    document.getElementById('score-stability-bar').style.width = `${sc.stability}%`;
+
+    const tagsEl = document.getElementById('voice-tags-row');
+    if (tagsEl) {
+      tagsEl.innerHTML = '';
+      (profile.summaryTags || []).forEach((t) => {
+        const chip = document.createElement('span');
+        chip.className = 'voice-chip';
+        chip.textContent = t;
+        tagsEl.appendChild(chip);
+      });
+    }
+
+    document.getElementById('btn-ab-ai')?.classList.toggle('active', !state.abCompareRaw);
+    document.getElementById('btn-ab-raw')?.classList.toggle('active', state.abCompareRaw);
+  }
+
+  function applyVocalMaster(silent = false) {
+    if (!state.micBuffer) return;
+    const ctx = ensureAudioCtx();
+
+    if (state.recMode === 'auto') {
+      const profile = DSP.analyzeVoiceProfile(state.micBuffer, getBeatRefBuffer(), state.bpm || 105);
+      state.voiceProfile = profile;
+
+      // Apply selected auto vibe style on top of the voice-tailored profile
+      const p = { ...profile.params };
+      const tags = [...profile.summaryTags];
+      if (state.aiVocalStyle === 'natural') {
+        p.clarityDb *= 0.72;
+        p.compAmount *= 0.72;
+        p.reverbMix *= 0.62;
+        p.delayMix *= 0.55;
+        tags.push('Phong cách Tự nhiên');
+      } else if (state.aiVocalStyle === 'stage') {
+        p.clarityDb = Math.min(5.0, p.clarityDb + 0.7);
+        p.reverbMix = Math.min(0.48, p.reverbMix + 0.14);
+        p.delayMix = Math.min(0.20, p.delayMix + 0.06);
+        tags.push('Vang Sân khấu');
+      } else {
+        tags.push('Chuẩn Phòng thu');
+      }
+
+      state.micProcessedBuffer = DSP.renderVocalMaster(ctx, state.micBuffer, p);
+      renderVoiceProfileCard({ ...profile, summaryTags: tags });
+
+      // Also sync manual sliders to AI's chosen values so switching to Manual starts from a great baseline!
+      state.reverbAmount = p.reverbMix;
+      state.manualVocal.warmthDb = Math.round(p.warmthDb * 2) / 2;
+      state.manualVocal.clarityDb = Math.round(p.clarityDb * 2) / 2;
+      state.manualVocal.compAmount = Math.round(p.compAmount * 20) / 20;
+      state.manualVocal.delayMix = p.delayMix;
+
+      const syncSlider = (id, valId, val, fmt) => {
+        const s = document.getElementById(id);
+        const v = document.getElementById(valId);
+        if (s) s.value = val;
+        if (v) v.textContent = fmt;
+      };
+      syncSlider('fader-reverb', 'val-reverb', Math.round(p.reverbMix * 100), `${Math.round(p.reverbMix * 100)}%`);
+      syncSlider('fader-vocal-warmth', 'val-vocal-warmth', state.manualVocal.warmthDb, `${state.manualVocal.warmthDb >= 0 ? '+' : ''}${state.manualVocal.warmthDb.toFixed(1)} dB`);
+      syncSlider('fader-vocal-clarity', 'val-vocal-clarity', state.manualVocal.clarityDb, `${state.manualVocal.clarityDb >= 0 ? '+' : ''}${state.manualVocal.clarityDb.toFixed(1)} dB`);
+      syncSlider('fader-vocal-comp', 'val-vocal-comp', Math.round(state.manualVocal.compAmount * 100), `${Math.round(state.manualVocal.compAmount * 100)}%`);
+      syncSlider('fader-vocal-delay', 'val-vocal-delay', Math.round(p.delayMix * 100), `${Math.round(p.delayMix * 100)}%`);
+
+      if (!silent) {
+        showToast(`AI nhận diện: ${profile.voiceType} — đã tự chỉnh hay xong!`);
+      }
+    } else {
+      // Manual studio chain using user's exact sliders
+      const effBpm = (state.bpm && state.bpm >= 60 && state.bpm <= 190) ? state.bpm : 105;
+      const eighthMs = (60000 / effBpm) * 0.5;
+      const delayTimeMs = Math.round(Math.min(210, Math.max(105, eighthMs > 240 ? eighthMs * 0.5 : eighthMs)));
+      const params = {
+        hpHz: 88,
+        gateThreshold: 0.004,
+        mudCutDb: -1.4,
+        warmthDb: state.manualVocal.warmthDb,
+        clarityDb: state.manualVocal.clarityDb,
+        deEssDb: -1.5,
+        airDb: Math.max(0.5, state.manualVocal.clarityDb * 0.65),
+        compAmount: state.manualVocal.compAmount,
+        reverbMix: state.reverbAmount,
+        delayMix: state.manualVocal.delayMix,
+        delayTimeMs,
+        autoGain: 1.0
+      };
+      state.micProcessedBuffer = DSP.renderVocalMaster(ctx, state.micBuffer, params);
+      if (!silent) showToast('Đã áp dụng thông số chỉnh giọng thủ công');
+    }
+  }
+
   // Karaoke Mic Recording
   async function toggleMicRecording() {
     const stems = getActiveStems();
@@ -952,6 +1270,7 @@
     }
     const recBtn = document.getElementById('btn-record-toggle');
     const tag = document.getElementById('rec-state-tag');
+    const pitchEl = document.getElementById('live-pitch-readout');
 
     if (state.isRecording) {
       state.isRecording = false;
@@ -965,8 +1284,9 @@
       }
       recBtn.classList.remove('recording');
       recBtn.textContent = 'REC';
-      tag.textContent = 'Đang xử lý...';
+      tag.textContent = state.recMode === 'auto' ? 'AI đang phân tích giọng...' : 'Đang xử lý...';
       tag.className = 'tag amber';
+      if (pitchEl) pitchEl.textContent = 'Đang xử lý bản thu...';
       return;
     }
 
@@ -983,10 +1303,10 @@
       state.micStream = stream;
       state.micChunks = [];
 
-      // Live VU meter from mic
+      // Live VU & Pitch detector from mic (2048 samples needed for clean vocal F0 autocorrelation)
       const mSrc = ctx.createMediaStreamSource(stream);
       const mAn = ctx.createAnalyser();
-      mAn.fftSize = 256;
+      mAn.fftSize = 2048;
       mSrc.connect(mAn);
       state.micAnalyser = mAn;
 
@@ -996,54 +1316,87 @@
         recBtn.textContent = String(c);
         tag.textContent = `Chuẩn bị hát... ${c}`;
         tag.className = 'tag amber';
+        if (pitchEl) pitchEl.textContent = `Sẵn sàng sau ${c}...`;
         await new Promise((r) => setTimeout(r, 700));
       }
       recBtn.disabled = false;
 
-      const mr = new MediaRecorder(stream);
+      let mrOpts = {};
+      if (typeof MediaRecorder.isTypeSupported === 'function') {
+        if (MediaRecorder.isTypeSupported('audio/mp4')) mrOpts = { mimeType: 'audio/mp4' };
+        else if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mrOpts = { mimeType: 'audio/webm;codecs=opus' };
+      }
+      const mr = Object.keys(mrOpts).length ? new MediaRecorder(stream, mrOpts) : new MediaRecorder(stream);
       state.mediaRecorder = mr;
       mr.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.micChunks.push(e.data); };
       mr.onstop = async () => {
         try {
-          const blob = new Blob(state.micChunks, { type: mr.mimeType || 'audio/webm' });
-          const arr = await blob.arrayBuffer();
-          state.micBuffer = await ctx.decodeAudioData(arr);
-          tag.textContent = `Đã thu (${fmtTime(state.micBuffer.duration)})`;
+          const mime = mr.mimeType || 'audio/mp4';
+          const blob = new Blob(state.micChunks, { type: mime });
+          if (window.PureStemBrowserAI && typeof window.PureStemBrowserAI.decodeAudioFile === 'function') {
+            state.micBuffer = await window.PureStemBrowserAI.decodeAudioFile(ctx, blob, null, null);
+          } else {
+            const arr = await blob.arrayBuffer();
+            state.micBuffer = await ctx.decodeAudioData(arr);
+          }
+
+          state.abCompareRaw = false;
+          applyVocalMaster(false);
+
+          tag.textContent = state.recMode === 'auto'
+            ? `✨ AI đã chỉnh (${fmtTime(state.micBuffer.duration)})`
+            : `Đã thu (${fmtTime(state.micBuffer.duration)})`;
           tag.className = 'tag emerald';
+          if (pitchEl) {
+            pitchEl.textContent = state.voiceProfile && state.voiceProfile.medianHz
+              ? `${state.voiceProfile.voiceType} (${state.voiceProfile.medianNote})`
+              : `Hoàn tất (${fmtTime(state.micBuffer.duration)})`;
+          }
           document.getElementById('btn-preview-rec').disabled = false;
+          document.getElementById('btn-export-rec').disabled = false;
           document.getElementById('btn-clear-rec').disabled = false;
           document.getElementById('mic-vu-fill').style.width = '0%';
-          showToast('Đã lưu giọng hát! Bấm "Nghe lại với Beat" hoặc xuất WAV');
-        } catch {
+        } catch (err) {
+          console.error('Mic decode/master error:', err);
           tag.textContent = 'Lỗi giải mã thu âm';
           tag.className = 'tag coral';
+          if (pitchEl) pitchEl.textContent = 'Lỗi đọc bản thu — thử thu lại';
         }
       };
 
+      const startFrom = state.loopA !== null ? state.loopA : (state.playOffsetSec > 0.5 && state.playOffsetSec < state.duration - 2 ? state.playOffsetSec : 0);
+      state.micStartSec = startFrom;
       state.isRecording = true;
       state.recStartTime = performance.now();
-      mr.start();
-      const startFrom = state.loopA !== null ? state.loopA : 0;
+      mr.start(250);
       startPlayback(startFrom, false);
 
       recBtn.classList.add('recording');
       recBtn.textContent = 'STOP';
-      tag.textContent = 'Đang thu âm...';
+      tag.textContent = state.recMode === 'auto' ? '🔴 Đang thu (AI lắng nghe)...' : '🔴 Đang thu (Thủ công)...';
       tag.className = 'tag coral';
 
-      const vuArr = new Uint8Array(mAn.frequencyBinCount);
+      const floatArr = new Float32Array(mAn.fftSize);
       state.recTimerInterval = setInterval(() => {
         if (!state.isRecording) return;
         const sec = (performance.now() - state.recStartTime) / 1000;
         document.getElementById('rec-timer').textContent = fmtTime(sec);
-        mAn.getByteTimeDomainData(vuArr);
+        mAn.getFloatTimeDomainData(floatArr);
         let peak = 0;
-        for (let i = 0; i < vuArr.length; i++) {
-          const v = Math.abs((vuArr[i] - 128) / 128);
+        for (let i = 0; i < floatArr.length; i += 2) {
+          const v = Math.abs(floatArr[i]);
           if (v > peak) peak = v;
         }
         document.getElementById('mic-vu-fill').style.width = `${Math.min(100, Math.round(peak * 220))}%`;
-      }, 60);
+
+        if (pitchEl) {
+          const p = DSP.detectLivePitch(floatArr, ctx.sampleRate);
+          if (p) {
+            const reg = p.hz < 140 ? 'Trầm' : p.hz < 210 ? 'Trung' : 'Cao';
+            pitchEl.textContent = `${p.note} (${p.hz} Hz) • ${reg}`;
+          }
+        }
+      }, 75);
     } catch (err) {
       showToast('Chưa được cấp quyền Micro trên iPhone');
     }
@@ -1072,7 +1425,7 @@
         bass: computeEffectiveGain('bass'),
         other: computeEffectiveGain('other')
       };
-      suffix = 'CUSTOM_MIX';
+      suffix = state.micBuffer ? (state.recMode === 'auto' ? 'KARAOKE_AI' : 'KARAOKE_MIX') : 'CUSTOM_MIX';
       includeMic = Boolean(state.micBuffer);
     }
 
@@ -1090,14 +1443,19 @@
           }
         );
       } else {
+        const useMaster = !state.abCompareRaw && Boolean(state.micProcessedBuffer);
+        const exportMicBuf = includeMic ? (useMaster ? state.micProcessedBuffer : state.micBuffer) : null;
+        const exportMicGain = includeMic ? ((useMaster && state.recMode === 'auto') ? 1.0 : state.micGain) : 0;
+
         pair = DSP.mixStemsToPair(stems, gains, {
           trimStart: useTrim ? state.loopA : 0,
           trimEnd: useTrim ? state.loopB : stems.other.duration,
           stereoWidth: mode === 'beat' || mode === 'mix' ? state.stereoWidth : 1.0,
           semitones: mode === 'mix' ? state.pitchSemitones : 0,
           tempo: mode === 'mix' ? state.tempoRatio : 1.0,
-          micBuffer: includeMic ? state.micBuffer : null,
-          micGain: includeMic ? state.micGain : 0,
+          micBuffer: exportMicBuf,
+          micGain: exportMicGain,
+          micStartSec: state.micStartSec || 0,
           micOffsetSec: state.micOffsetMs / 1000
         });
       }
@@ -1355,12 +1713,12 @@
     document.getElementById('btn-skip-back')?.addEventListener('click', () => {
       const target = Math.max(0, getCurrentPlayheadSec() - 5);
       if (state.isPlaying) startPlayback(target);
-      else { state.playOffsetSec = target; drawWaveform(); document.getElementById('time-current').textContent = fmtTime(target); }
+      else { state.playOffsetSec = target; drawWaveform(); syncKaraokeStages(target); document.getElementById('time-current').textContent = fmtTime(target); }
     });
     document.getElementById('btn-skip-fwd')?.addEventListener('click', () => {
       const target = Math.min(state.duration, getCurrentPlayheadSec() + 5);
       if (state.isPlaying) startPlayback(target);
-      else { state.playOffsetSec = target; drawWaveform(); document.getElementById('time-current').textContent = fmtTime(target); }
+      else { state.playOffsetSec = target; drawWaveform(); syncKaraokeStages(target); document.getElementById('time-current').textContent = fmtTime(target); }
     });
 
     // A-B Loop Controls
@@ -1419,6 +1777,7 @@
         state.playOffsetSec = sec;
         document.getElementById('time-current').textContent = fmtTime(sec);
         drawWaveform();
+        syncKaraokeStages(sec);
       }
     }
     waveCanvas?.addEventListener('click', (e) => scrubWaveform(e.clientX));
@@ -1487,15 +1846,166 @@
       applyPitchTempoRender();
     });
 
-    // Mic Recording Controls
+    // =========================================================================
+    // LIVE KARAOKE LYRICS CONTROLS (Mixer & Recording Studio)
+    // =========================================================================
+    const lyricSearchInput = document.getElementById('lyric-search-input');
+    document.getElementById('btn-lyric-search')?.addEventListener('click', () => {
+      runLyricsSearch(lyricSearchInput?.value || state.trackName || '', false);
+    });
+    lyricSearchInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runLyricsSearch(lyricSearchInput.value, false);
+      }
+    });
+    document.getElementById('btn-lyric-paste-toggle')?.addEventListener('click', () => {
+      const box = document.getElementById('lyric-paste-box');
+      if (!box) return;
+      const open = box.style.display !== 'block';
+      box.style.display = open ? 'block' : 'none';
+    });
+    document.getElementById('btn-lyric-apply-paste')?.addEventListener('click', () => {
+      const txt = document.getElementById('lyric-paste-textarea')?.value || '';
+      if (!txt.trim()) {
+        showToast('Hãy dán lời bài hát vào ô trước nhé');
+        return;
+      }
+      setLoadedLyrics(txt, state.trackName || 'Lời tự nhập');
+      const box = document.getElementById('lyric-paste-box');
+      if (box) box.style.display = 'none';
+      showToast(`Đã áp dụng ${state.lyrics.length} dòng lời Karaoke!`);
+    });
+    const lrcInput = document.getElementById('lrc-file-input');
+    lrcInput?.addEventListener('click', () => { lrcInput.value = ''; });
+    lrcInput?.addEventListener('change', async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      try {
+        const txt = await f.text();
+        setLoadedLyrics(txt, f.name.replace(/\.[^.]+$/, ''));
+        const box = document.getElementById('lyric-paste-box');
+        if (box) box.style.display = 'none';
+        showToast(`Đã nhập file lời ${f.name} (${state.lyrics.length} dòng)`);
+      } catch {
+        showToast('Không đọc được file .LRC/.TXT này');
+      }
+    });
+
+    const nudgeLyrics = (deltaSec) => {
+      state.lyricOffsetSec = Math.round((state.lyricOffsetSec + deltaSec) * 10) / 10;
+      updateLyricOffsetUI();
+    };
+    document.getElementById('btn-lyric-earlier')?.addEventListener('click', () => nudgeLyrics(-0.5));
+    document.getElementById('btn-lyric-later')?.addEventListener('click', () => nudgeLyrics(0.5));
+    document.getElementById('btn-rec-lyric-earlier')?.addEventListener('click', () => nudgeLyrics(-0.5));
+    document.getElementById('btn-rec-lyric-later')?.addEventListener('click', () => nudgeLyrics(0.5));
+    document.getElementById('btn-rec-find-lyrics')?.addEventListener('click', () => {
+      switchTab('studio');
+      setTimeout(() => {
+        const card = document.getElementById('mixer-lyrics-card');
+        card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('lyric-search-input')?.focus();
+      }, 60);
+    });
+
+    // =========================================================================
+    // SMART VOICE AI STUDIO CONTROLS (AUTO AI vs MANUAL)
+    // =========================================================================
+    const recAutoBtn = document.getElementById('rec-mode-auto-btn');
+    const recManualBtn = document.getElementById('rec-mode-manual-btn');
+    const recAutoPane = document.getElementById('rec-auto-pane');
+    const recManualPane = document.getElementById('rec-manual-pane');
+
+    const setRecMode = (mode) => {
+      state.recMode = mode;
+      recAutoBtn?.classList.toggle('active', mode === 'auto');
+      recManualBtn?.classList.toggle('active', mode === 'manual');
+      recAutoBtn?.setAttribute('aria-selected', mode === 'auto' ? 'true' : 'false');
+      recManualBtn?.setAttribute('aria-selected', mode === 'manual' ? 'true' : 'false');
+      if (recAutoPane) recAutoPane.style.display = mode === 'auto' ? 'block' : 'none';
+      if (recManualPane) recManualPane.style.display = mode === 'manual' ? 'block' : 'none';
+      if (state.micBuffer) {
+        state.abCompareRaw = false;
+        applyVocalMaster(true);
+        if (state.isPlaying) startPlayback(getCurrentPlayheadSec(), true);
+      }
+      showToast(mode === 'auto' ? 'Đã bật chế độ Tự động AI chỉnh giọng hay ngay' : 'Đã chuyển sang chế độ chỉnh giọng Thủ công');
+    };
+    recAutoBtn?.addEventListener('click', () => setRecMode('auto'));
+    recManualBtn?.addEventListener('click', () => setRecMode('manual'));
+
+    document.querySelectorAll('[data-ai-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.aiVocalStyle = btn.dataset.aiStyle;
+        document.querySelectorAll('[data-ai-style]').forEach((b) => b.classList.toggle('active', b.dataset.aiStyle === state.aiVocalStyle));
+        if (state.micBuffer && state.recMode === 'auto') {
+          state.abCompareRaw = false;
+          applyVocalMaster(true);
+          if (state.isPlaying) startPlayback(getCurrentPlayheadSec(), true);
+          showToast(`Đã đổi phong cách AI: ${btn.textContent.trim()}`);
+        }
+      });
+    });
+
+    // Instant A/B Compare (AI Mastered vs Raw Mic)
+    const setABCompare = (rawMode) => {
+      state.abCompareRaw = rawMode;
+      document.getElementById('btn-ab-ai')?.classList.toggle('active', !rawMode);
+      document.getElementById('btn-ab-raw')?.classList.toggle('active', rawMode);
+      if (state.isPlaying && state.micBuffer) {
+        startPlayback(getCurrentPlayheadSec(), true);
+      }
+      showToast(rawMode ? '🎙 Đang nghe giọng Mic gốc (chưa chỉnh)' : '✨ Đang nghe giọng đã được AI chỉnh hay');
+    };
+    document.getElementById('btn-ab-ai')?.addEventListener('click', () => setABCompare(false));
+    document.getElementById('btn-ab-raw')?.addEventListener('click', () => setABCompare(true));
+
+    // Debounced re-master for Manual Sliders
+    let manualMasterTimer = null;
+    const scheduleManualRemaster = () => {
+      if (!state.micBuffer || state.recMode !== 'manual') return;
+      clearTimeout(manualMasterTimer);
+      manualMasterTimer = setTimeout(() => {
+        applyVocalMaster(true);
+        if (state.isPlaying) startPlayback(getCurrentPlayheadSec(), true);
+      }, 180);
+    };
+
     document.getElementById('btn-record-toggle')?.addEventListener('click', toggleMicRecording);
     document.getElementById('fader-mic-gain')?.addEventListener('input', (e) => {
       state.micGain = Number(e.target.value) / 100;
       document.getElementById('val-mic-gain').textContent = `${e.target.value}%`;
+      if (state.isPlaying && state.micBuffer && state.recMode === 'manual') {
+        startPlayback(getCurrentPlayheadSec(), true);
+      }
+    });
+    document.getElementById('fader-vocal-warmth')?.addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      state.manualVocal.warmthDb = v;
+      document.getElementById('val-vocal-warmth').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
+      scheduleManualRemaster();
+    });
+    document.getElementById('fader-vocal-clarity')?.addEventListener('input', (e) => {
+      const v = Number(e.target.value);
+      state.manualVocal.clarityDb = v;
+      document.getElementById('val-vocal-clarity').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} dB`;
+      scheduleManualRemaster();
+    });
+    document.getElementById('fader-vocal-comp')?.addEventListener('input', (e) => {
+      state.manualVocal.compAmount = Number(e.target.value) / 100;
+      document.getElementById('val-vocal-comp').textContent = `${e.target.value}%`;
+      scheduleManualRemaster();
     });
     document.getElementById('fader-reverb')?.addEventListener('input', (e) => {
       state.reverbAmount = Number(e.target.value) / 100;
       document.getElementById('val-reverb').textContent = `${e.target.value}%`;
+      scheduleManualRemaster();
+    });
+    document.getElementById('fader-vocal-delay')?.addEventListener('input', (e) => {
+      state.manualVocal.delayMix = Number(e.target.value) / 100;
+      document.getElementById('val-vocal-delay').textContent = `${e.target.value}%`;
+      scheduleManualRemaster();
     });
     document.getElementById('fader-mic-offset')?.addEventListener('input', (e) => {
       state.micOffsetMs = Number(e.target.value);
@@ -1503,15 +2013,31 @@
     });
     document.getElementById('btn-preview-rec')?.addEventListener('click', () => {
       if (!state.micBuffer) return;
-      startPlayback(state.loopA !== null ? state.loopA : 0, true);
-      showToast('Đang phát giọng hát của bạn ghép với Beat');
+      if (state.isPlaying) {
+        stopPlayback(false);
+        return;
+      }
+      startPlayback(state.micStartSec || (state.loopA !== null ? state.loopA : 0), true);
+      showToast(state.abCompareRaw ? 'Đang phát giọng gốc ghép với Beat' : '✨ Đang phát giọng đã chỉnh AI ghép với Beat');
+    });
+    document.getElementById('btn-export-rec')?.addEventListener('click', () => {
+      if (!state.micBuffer) return;
+      exportWav('mix');
     });
     document.getElementById('btn-clear-rec')?.addEventListener('click', () => {
+      stopPlayback(false);
       state.micBuffer = null;
+      state.micProcessedBuffer = null;
+      state.voiceProfile = null;
+      state.abCompareRaw = false;
+      renderVoiceProfileCard(null);
       document.getElementById('rec-timer').textContent = '00:00.0';
       document.getElementById('rec-state-tag').textContent = 'Chưa thu';
       document.getElementById('rec-state-tag').className = 'tag';
+      const pitchEl = document.getElementById('live-pitch-readout');
+      if (pitchEl) pitchEl.textContent = 'Sẵn sàng thu...';
       document.getElementById('btn-preview-rec').disabled = true;
+      document.getElementById('btn-export-rec').disabled = true;
       document.getElementById('btn-clear-rec').disabled = true;
       showToast('Đã xóa bản thu âm');
     });

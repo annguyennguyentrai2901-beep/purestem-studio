@@ -617,19 +617,33 @@ window.PureStemDSP = (function () {
       finalPair = applyPitchAndTempo(outL, outR, sr, semitones, tempo);
     }
 
-    // Optional Mic Recording Mixdown
+    // Optional Mic Recording Mixdown (with accurate sample-rate & start-position alignment!)
     if (options.micBuffer && (options.micGain ?? 0) > 0.001) {
-      const mL = options.micBuffer.getChannelData(0);
-      const mR = options.micBuffer.numberOfChannels > 1 ? options.micBuffer.getChannelData(1) : mL;
+      const mBuf = options.micBuffer;
+      const mL = mBuf.getChannelData(0);
+      const mR = mBuf.numberOfChannels > 1 ? mBuf.getChannelData(1) : mL;
       const mg = options.micGain;
-      const mOffset = Math.round((options.micOffsetSec || 0) * sr);
+      const mSr = mBuf.sampleRate;
+      const micSongStart = options.micStartSec || 0;
+      const micLatencySec = options.micOffsetSec || 0;
+      const rateRatio = mSr / sr;
+      const trimStartOffset = startSec;
       for (let i = 0; i < finalPair.L.length; i++) {
-        const mi = i + mOffset;
-        if (mi >= 0 && mi < mL.length) {
-          finalPair.L[i] += mL[mi] * mg;
-          finalPair.R[i] += mR[mi] * mg;
+        const songSec = trimStartOffset + i / sr;
+        const micSec = (songSec - micSongStart) + micLatencySec;
+        if (micSec >= 0) {
+          const fIdx = micSec * mSr;
+          const idx0 = Math.floor(fIdx);
+          if (idx0 >= 0 && idx0 < mL.length - 1) {
+            const frac = fIdx - idx0;
+            const sL = mL[idx0] * (1 - frac) + mL[idx0 + 1] * frac;
+            const sR = mR[idx0] * (1 - frac) + mR[idx0 + 1] * frac;
+            finalPair.L[i] += sL * mg;
+            finalPair.R[i] += sR * mg;
+          }
         }
       }
+      void rateRatio;
     }
 
     // Gentle transparent true-peak limiter ONLY if exceeding 0.995 (preserves untouched lossless dynamics below 0dBFS!)
@@ -888,6 +902,572 @@ window.PureStemDSP = (function () {
     };
   }
 
+  /* ============================================================================
+   * VOICE AI STUDIO — Acoustic Voice Profiling & 7-Stage Studio Vocal Mastering
+   * ============================================================================ */
+
+  function hzToNoteInfo(hz) {
+    if (!hz || !Number.isFinite(hz) || hz < 55 || hz > 1200) return null;
+    const midi = 69 + 12 * Math.log2(hz / 440);
+    const nearest = Math.round(midi);
+    const cents = Math.round((midi - nearest) * 100);
+    const name = NOTE_NAMES[((nearest % 12) + 12) % 12];
+    const octave = Math.floor(nearest / 12) - 1;
+    return { hz: Math.round(hz), note: `${name}${octave}`, cents };
+  }
+
+  /**
+   * Real-time Normalized Autocorrelation Pitch Detector (75Hz – 620Hz)
+   * Used both live during mic recording and offline inside analyzeVoiceProfile()
+   */
+  function detectLivePitch(samples, sampleRate) {
+    const n = samples.length;
+    if (n < 512) return null;
+
+    let mean = 0;
+    for (let i = 0; i < n; i++) mean += samples[i];
+    mean /= n;
+
+    let energy = 0;
+    for (let i = 0; i < n; i++) {
+      const v = samples[i] - mean;
+      energy += v * v;
+    }
+    const rms = Math.sqrt(energy / n);
+    if (rms < 0.012) return null;
+
+    const minLag = Math.max(16, Math.floor(sampleRate / 620));
+    const maxLag = Math.min(n - 32, Math.floor(sampleRate / 75));
+    if (maxLag <= minLag) return null;
+
+    let bestLag = -1;
+    let bestCorr = 0;
+    const corrs = new Float32Array(maxLag + 2);
+
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let num = 0;
+      let denA = 0;
+      let denB = 0;
+      const limit = n - lag;
+      for (let i = 0; i < limit; i += 2) {
+        const a = samples[i] - mean;
+        const b = samples[i + lag] - mean;
+        num += a * b;
+        denA += a * a;
+        denB += b * b;
+      }
+      const denom = Math.sqrt(denA * denB) + 1e-12;
+      const c = num / denom;
+      corrs[lag] = c;
+      if (c > bestCorr) {
+        bestCorr = c;
+        bestLag = lag;
+      }
+    }
+
+    if (bestLag < 0 || bestCorr < 0.45) return null;
+
+    // Parabolic refinement around peak lag
+    let refinedLag = bestLag;
+    if (bestLag > minLag && bestLag < maxLag) {
+      const c0 = corrs[bestLag - 1];
+      const c1 = corrs[bestLag];
+      const c2 = corrs[bestLag + 1];
+      const d = (c0 - 2 * c1 + c2);
+      if (Math.abs(d) > 1e-6) {
+        refinedLag = bestLag + 0.5 * (c0 - c2) / d;
+      }
+    }
+
+    const hz = sampleRate / refinedLag;
+    const info = hzToNoteInfo(hz);
+    if (!info) return null;
+    return { ...info, clarity: bestCorr, rms };
+  }
+
+  /**
+   * Analyze a recorded vocal AudioBuffer and produce:
+   * - Voice register (Trầm / Nam trung / Nữ trung / Cao trong) & median pitch Hz
+   * - Spectral balance (Sub/Mud, Warmth, Presence/Clarity, Sibilance/Air)
+   * - Dynamic consistency & room noise floor
+   * - Optimal Auto-Master DSP parameters tailored specifically to this voice + loaded beat!
+   */
+  function analyzeVoiceProfile(micBuffer, beatBuffer = null, bpm = 110) {
+    const sr = micBuffer.sampleRate;
+    const ch0 = micBuffer.getChannelData(0);
+    const len = ch0.length;
+
+    const frameSize = FFT_N; // 2048
+    const hop = 1024;
+    const frameRmsList = [];
+
+    for (let pos = 0; pos + frameSize <= len; pos += hop) {
+      let sum = 0;
+      for (let i = 0; i < frameSize; i += 2) {
+        const v = ch0[pos + i];
+        sum += v * v;
+      }
+      frameRmsList.push({ pos, rms: Math.sqrt(sum / (frameSize / 2)) });
+    }
+
+    if (frameRmsList.length === 0) {
+      return {
+        voiceType: 'Giọng Tự nhiên',
+        medianHz: 0,
+        medianNote: '—',
+        traits: ['Đoạn thu quá ngắn'],
+        scores: { warmth: 70, clarity: 70, stability: 75 },
+        summaryTags: ['Cắt ù 90Hz', '+2.2dB Sáng giọng', 'Nén êm Studio', 'Vang Hall 26%'],
+        params: {
+          hpHz: 90, gateThreshold: 0.005, mudCutDb: -1.5, warmthDb: 1.5,
+          clarityDb: 2.2, deEssDb: -1.5, airDb: 2.0, compAmount: 0.55,
+          reverbMix: 0.26, delayMix: 0.09, delayTimeMs: 145, autoGain: 1.15
+        }
+      };
+    }
+
+    const sortedRms = frameRmsList.map((f) => f.rms).sort((a, b) => a - b);
+    const noiseFloor = sortedRms[Math.floor(sortedRms.length * 0.12)] || 0.002;
+    const activeThresh = Math.max(noiseFloor * 2.4, 0.012);
+    const activeFrames = frameRmsList.filter((f) => f.rms >= activeThresh);
+    const sampledFrames = activeFrames.length > 0 ? activeFrames : frameRmsList;
+
+    // Sample up to 64 active frames evenly for FFT spectral profile & pitch F0
+    const stride = Math.max(1, Math.floor(sampledFrames.length / 64));
+    const re = new Float32Array(FFT_N);
+    const im = new Float32Array(FFT_N);
+    const pitches = [];
+
+    let eSub = 0, eWarmth = 0, eMid = 0, ePresence = 0, eSibilance = 0, eTotal = 1e-9;
+    let activeRmsSqSum = 0;
+    let peak = 0;
+
+    for (let i = 0; i < len; i += 2) {
+      const a = Math.abs(ch0[i]);
+      if (a > peak) peak = a;
+    }
+
+    const binHz = sr / FFT_N;
+    const b40 = Math.max(1, Math.floor(40 / binHz));
+    const b150 = Math.floor(150 / binHz);
+    const b450 = Math.floor(450 / binHz);
+    const b2000 = Math.floor(2000 / binHz);
+    const b5500 = Math.floor(5500 / binHz);
+    const b11000 = Math.min((FFT_N >> 1) - 1, Math.floor(11000 / binHz));
+
+    let countAnalyzed = 0;
+    for (let idx = 0; idx < sampledFrames.length; idx += stride) {
+      const pos = sampledFrames[idx].pos;
+      activeRmsSqSum += sampledFrames[idx].rms * sampledFrames[idx].rms;
+      countAnalyzed++;
+
+      const slice = ch0.subarray(pos, pos + frameSize);
+      const pRes = detectLivePitch(slice, sr);
+      if (pRes && pRes.hz >= 75 && pRes.hz <= 520) {
+        pitches.push(pRes.hz);
+      }
+
+      for (let k = 0; k < FFT_N; k++) {
+        re[k] = slice[k] * HANN_WIN[k];
+        im[k] = 0;
+      }
+      fftInPlace(re, im, false);
+
+      for (let b = b40; b <= b11000; b++) {
+        const mag2 = re[b] * re[b] + im[b] * im[b];
+        eTotal += mag2;
+        if (b < b150) eSub += mag2;
+        else if (b < b450) eWarmth += mag2;
+        else if (b < b2000) eMid += mag2;
+        else if (b < b5500) ePresence += mag2;
+        else eSibilance += mag2;
+      }
+    }
+
+    const voicedRms = Math.sqrt(activeRmsSqSum / Math.max(1, countAnalyzed));
+    const crestDb = voicedRms > 1e-5 ? 20 * Math.log10((peak + 1e-6) / voicedRms) : 12;
+
+    const subRatio = eSub / eTotal;
+    const warmthRatio = eWarmth / eTotal;
+    const presenceRatio = ePresence / eTotal;
+    const sibilanceRatio = eSibilance / eTotal;
+
+    pitches.sort((a, b) => a - b);
+    const medianHz = pitches.length >= 3 ? pitches[Math.floor(pitches.length * 0.5)] : 0;
+    const medianNoteObj = hzToNoteInfo(medianHz);
+
+    // Classify Voice Register
+    let voiceType = 'Giọng Trung cân bằng';
+    let hpHz = 90;
+    if (medianHz > 0) {
+      if (medianHz < 135) {
+        voiceType = 'Giọng Trầm ấm (Baritone)';
+        hpHz = 75;
+      } else if (medianHz < 195) {
+        voiceType = 'Giọng Nam trung / Nữ trầm';
+        hpHz = 88;
+      } else if (medianHz < 260) {
+        voiceType = 'Giọng Trung sáng (Tenor / Alto)';
+        hpHz = 98;
+      } else {
+        voiceType = 'Giọng Cao trong (Soprano)';
+        hpHz = 112;
+      }
+    }
+
+    // Diagnose voice traits & compute tailored studio mastering parameters
+    const traits = [];
+    const summaryTags = [];
+
+    let mudCutDb = -1.2;
+    if (subRatio > 0.22) {
+      traits.push('Hơi ù trầm gần mic');
+      hpHz = Math.max(hpHz, 105);
+      mudCutDb = -3.4;
+      summaryTags.push(`Cắt ù ${hpHz}Hz`);
+    } else {
+      summaryTags.push(`Lọc gió ${hpHz}Hz`);
+    }
+
+    let warmthDb = 1.2;
+    if (warmthRatio < 0.22 || medianHz > 235) {
+      traits.push('Giọng hơi mỏng — cần tăng độ dày ấm');
+      warmthDb = 3.0;
+      summaryTags.push(`+${warmthDb.toFixed(1)}dB Độ ấm`);
+    } else if (warmthRatio > 0.48) {
+      traits.push('Âm trung trầm dày');
+      warmthDb = -1.2;
+      mudCutDb = Math.min(mudCutDb, -2.8);
+      summaryTags.push('Làm gọn âm đục');
+    }
+
+    let clarityDb = 2.4;
+    if (presenceRatio < 0.13) {
+      traits.push('Hơi tối / chìm khi ghép Beat');
+      clarityDb = 4.0;
+      summaryTags.push(`+${clarityDb.toFixed(1)}dB Sáng rõ`);
+    } else if (presenceRatio > 0.30) {
+      traits.push('Giọng bắt mic rõ nét');
+      clarityDb = 1.2;
+      summaryTags.push('+1.2dB Sáng mịn');
+    } else {
+      summaryTags.push(`+${clarityDb.toFixed(1)}dB Sáng giọng`);
+    }
+
+    let deEssDb = -1.5;
+    let airDb = 2.4;
+    if (sibilanceRatio > 0.16) {
+      traits.push('Hơi chói âm gió s/x');
+      deEssDb = -3.8;
+      airDb = 1.0;
+      summaryTags.push('Khử chói De-Ess');
+    } else {
+      summaryTags.push('+2.4dB Studio Air');
+    }
+
+    let compAmount = 0.55;
+    if (crestDb > 14.5) {
+      traits.push('Câu nhỏ câu to chênh lệch');
+      compAmount = 0.74;
+      summaryTags.push('Nén đều giọng 4.5:1');
+    } else {
+      summaryTags.push('Nén êm 3:1');
+    }
+
+    let gateThreshold = Math.min(0.022, Math.max(0.0025, noiseFloor * 1.85));
+    if (noiseFloor > 0.007) {
+      traits.push('Có tạp âm phòng nhẹ');
+      summaryTags.push('Lọc tạp âm nền');
+    }
+
+    // Match reverb & tempo-synced slapback delay to song BPM!
+    const effBpm = (bpm && bpm >= 60 && bpm <= 190) ? bpm : 105;
+    const reverbMix = effBpm < 92 ? 0.31 : (effBpm > 122 ? 0.20 : 0.26);
+    const eighthMs = (60000 / effBpm) * 0.5;
+    const delayTimeMs = Math.round(Math.min(210, Math.max(105, eighthMs > 240 ? eighthMs * 0.5 : eighthMs)));
+    const delayMix = effBpm < 95 ? 0.11 : 0.08;
+    summaryTags.push(`Vang Hall ${Math.round(reverbMix * 100)}%`);
+
+    // Measure Beat RMS so vocal automatically sits cleanly on top of Beat (+1.8 dB studio pocket)
+    let beatRms = 0.14;
+    if (beatBuffer) {
+      const bL = beatBuffer.getChannelData(0);
+      const step = Math.max(1, Math.floor(bL.length / 40000));
+      let bSum = 0, bCnt = 0;
+      for (let i = 0; i < bL.length; i += step) {
+        bSum += bL[i] * bL[i];
+        bCnt++;
+      }
+      beatRms = Math.max(0.04, Math.sqrt(bSum / Math.max(1, bCnt)));
+    }
+    const targetVocalRms = Math.min(0.24, Math.max(0.11, beatRms * 1.15));
+    const autoGain = Math.min(2.35, Math.max(0.68, targetVocalRms / Math.max(0.025, voicedRms)));
+    if (autoGain > 1.25) {
+      traits.push('Âm lượng thu hơi nhỏ so với Beat');
+      summaryTags.push(`Tự bù +${(20 * Math.log10(autoGain)).toFixed(1)}dB`);
+    }
+
+    if (traits.length === 0) traits.push('Âm sắc cân bằng, rất bắt mic');
+
+    // Friendly 0-100 visual scores for UI bars
+    const warmthScore = Math.round(Math.min(98, Math.max(35, warmthRatio * 220)));
+    const clarityScore = Math.round(Math.min(98, Math.max(35, presenceRatio * 340 + 22)));
+    const stabilityScore = Math.round(Math.min(98, Math.max(38, 112 - crestDb * 2.8)));
+
+    return {
+      voiceType,
+      medianHz: Math.round(medianHz),
+      medianNote: medianNoteObj ? medianNoteObj.note : '—',
+      traits,
+      scores: { warmth: warmthScore, clarity: clarityScore, stability: stabilityScore },
+      summaryTags,
+      params: {
+        hpHz,
+        gateThreshold,
+        mudCutDb,
+        warmthDb,
+        clarityDb,
+        deEssDb,
+        airDb,
+        compAmount,
+        reverbMix,
+        delayMix,
+        delayTimeMs,
+        autoGain
+      }
+    };
+  }
+
+  // RBJ Audio EQ Cookbook Biquad Filter Processor (in-place on Float32Array)
+  function applyBiquadInPlace(arr, sr, type, freq, Q, gainDb) {
+    if ((type === 'peaking' || type === 'lowshelf' || type === 'highshelf') && Math.abs(gainDb) < 0.08) {
+      return;
+    }
+    const w0 = 2 * Math.PI * Math.min(freq, sr * 0.45) / sr;
+    const cosW = Math.cos(w0);
+    const sinW = Math.sin(w0);
+    const alpha = sinW / (2 * Math.max(0.1, Q));
+    const A = Math.pow(10, (gainDb || 0) / 40);
+
+    let b0, b1, b2, a0, a1, a2;
+    if (type === 'highpass') {
+      b0 = (1 + cosW) / 2;
+      b1 = -(1 + cosW);
+      b2 = (1 + cosW) / 2;
+      a0 = 1 + alpha;
+      a1 = -2 * cosW;
+      a2 = 1 - alpha;
+    } else if (type === 'peaking') {
+      b0 = 1 + alpha * A;
+      b1 = -2 * cosW;
+      b2 = 1 - alpha * A;
+      a0 = 1 + alpha / A;
+      a1 = -2 * cosW;
+      a2 = 1 - alpha / A;
+    } else if (type === 'lowshelf') {
+      const sq = 2 * Math.sqrt(A) * alpha;
+      b0 = A * ((A + 1) - (A - 1) * cosW + sq);
+      b1 = 2 * A * ((A - 1) - (A + 1) * cosW);
+      b2 = A * ((A + 1) - (A - 1) * cosW - sq);
+      a0 = (A + 1) + (A - 1) * cosW + sq;
+      a1 = -2 * ((A - 1) + (A + 1) * cosW);
+      a2 = (A + 1) + (A - 1) * cosW - sq;
+    } else if (type === 'highshelf') {
+      const sq = 2 * Math.sqrt(A) * alpha;
+      b0 = A * ((A + 1) + (A - 1) * cosW + sq);
+      b1 = -2 * A * ((A - 1) + (A + 1) * cosW);
+      b2 = A * ((A + 1) + (A - 1) * cosW - sq);
+      a0 = (A + 1) - (A - 1) * cosW + sq;
+      a1 = 2 * ((A - 1) - (A + 1) * cosW);
+      a2 = (A + 1) - (A - 1) * cosW - sq;
+    } else {
+      return;
+    }
+
+    const nb0 = b0 / a0, nb1 = b1 / a0, nb2 = b2 / a0;
+    const na1 = a1 / a0, na2 = a2 / a0;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const x0 = arr[i];
+      const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+      x2 = x1; x1 = x0;
+      y2 = y1; y1 = y0;
+      arr[i] = y0;
+    }
+  }
+
+  /**
+   * 7-Stage Studio Vocal Mastering Processor (Offline Float32 -> Stereo AudioBuffer)
+   * Guarantees Preview Playback and 24-bit WAV Export sound 100% identical!
+   */
+  function renderVocalMaster(audioCtx, micBuffer, params = {}) {
+    const sr = micBuffer.sampleRate;
+    const raw = micBuffer.getChannelData(0);
+    const len = raw.length;
+    // Add 1.4s reverb tail so final sung note rings out smoothly
+    const tailLen = Math.round(sr * 1.4);
+    const totalLen = len + tailLen;
+
+    const dry = new Float32Array(totalLen);
+    dry.set(raw);
+
+    // Stage 1: Sub-sonic High-Pass Filter (removes breath rumble & handling thumps)
+    const hpHz = params.hpHz ?? 90;
+    applyBiquadInPlace(dry, sr, 'highpass', hpHz, 0.707, 0);
+
+    // Stage 2: Smooth Optical Noise Gate (reduces room hiss between singing lines)
+    const gateTh = params.gateThreshold ?? 0.005;
+    if (gateTh > 0.0005) {
+      const att = Math.exp(-1 / (0.012 * sr));
+      const rel = Math.exp(-1 / (0.15 * sr));
+      let env = 0;
+      let gSmooth = 0.14;
+      for (let i = 0; i < len; i++) {
+        const a = Math.abs(dry[i]);
+        env = a > env ? att * env + (1 - att) * a : rel * env + (1 - rel) * a;
+        const targetG = env >= gateTh ? 1.0 : Math.max(0.14, env / (gateTh + 1e-6));
+        gSmooth = targetG > gSmooth ? 0.96 * gSmooth + 0.04 * targetG : 0.996 * gSmooth + 0.004 * targetG;
+        dry[i] *= gSmooth;
+      }
+    }
+
+    // Stage 3: Adaptive 5-Band Studio Vocal EQ
+    applyBiquadInPlace(dry, sr, 'peaking', 280, 1.15, params.mudCutDb ?? -1.5);
+    applyBiquadInPlace(dry, sr, 'lowshelf', 210, 0.75, params.warmthDb ?? 1.5);
+    applyBiquadInPlace(dry, sr, 'peaking', 3400, 1.0, params.clarityDb ?? 2.4);
+    applyBiquadInPlace(dry, sr, 'peaking', 7200, 2.2, params.deEssDb ?? -1.5);
+    applyBiquadInPlace(dry, sr, 'highshelf', 10500, 0.707, params.airDb ?? 2.2);
+
+    // Stage 4: Soft-Knee Studio Vocal Compressor (levels whisper verses & loud high notes)
+    const compAmt = Math.min(1, Math.max(0, params.compAmount ?? 0.55));
+    if (compAmt > 0.02) {
+      const threshDb = -14 - compAmt * 12; // -14 dB down to -26 dB
+      const ratio = 1.6 + compAmt * 3.4;   // 1.6:1 up to 5.0:1
+      const kneeDb = 6;
+      const attC = Math.exp(-1 / (0.008 * sr));
+      const relC = Math.exp(-1 / (0.115 * sr));
+      const makeupLin = Math.pow(10, (compAmt * 4.5) / 20);
+      let envDb = -60;
+
+      for (let i = 0; i < len; i++) {
+        const absVal = Math.abs(dry[i]);
+        const inDb = 20 * Math.log10(absVal + 1e-6);
+        envDb = inDb > envDb ? attC * envDb + (1 - attC) * inDb : relC * envDb + (1 - relC) * inDb;
+
+        let overDb = envDb - threshDb;
+        let grDb = 0;
+        if (overDb > kneeDb * 0.5) {
+          grDb = overDb * (1 - 1 / ratio);
+        } else if (overDb > -kneeDb * 0.5) {
+          const x = overDb + kneeDb * 0.5;
+          grDb = (1 - 1 / ratio) * (x * x) / (2 * kneeDb);
+        }
+        dry[i] *= Math.pow(10, -grDb / 20) * makeupLin;
+      }
+    }
+
+    // Apply Beat-Matched Auto Makeup Gain
+    const gain = params.autoGain ?? 1.0;
+    for (let i = 0; i < len; i++) dry[i] *= gain;
+
+    // Stage 5: Warm Tempo-Synced Stereo Slapback Delay
+    const outL = new Float32Array(totalLen);
+    const outR = new Float32Array(totalLen);
+    const delayMix = Math.min(0.45, Math.max(0, params.delayMix ?? 0.09));
+    const dMs = Math.min(350, Math.max(70, params.delayTimeMs ?? 145));
+    const dSamplesL = Math.round((dMs / 1000) * sr);
+    const dSamplesR = Math.round(((dMs * 1.18) / 1000) * sr);
+    const dBufL = new Float32Array(dSamplesL);
+    const dBufR = new Float32Array(dSamplesR);
+    let dpL = 0, dpR = 0, dLpL = 0, dLpR = 0;
+    const lpAlpha = 0.28; // warm 3kHz lowpass on echo repeats
+
+    for (let i = 0; i < totalLen; i++) {
+      const s = dry[i];
+      let echoL = 0, echoR = 0;
+      if (delayMix > 0.005) {
+        const tapL = dBufL[dpL];
+        const tapR = dBufR[dpR];
+        dLpL += lpAlpha * (tapL - dLpL);
+        dLpR += lpAlpha * (tapR - dLpR);
+        dBufL[dpL] = s + dLpR * 0.26; // subtle ping-pong cross-feedback
+        dBufR[dpR] = s + dLpL * 0.26;
+        dpL = (dpL + 1) % dSamplesL;
+        dpR = (dpR + 1) % dSamplesR;
+        echoL = dLpL * delayMix;
+        echoR = dLpR * delayMix;
+      }
+      outL[i] = s + echoL;
+      outR[i] = s + echoR;
+    }
+
+    // Stage 6: Lush Stereo Hall Reverb (Schroeder 4-Comb + 2-Allpass per channel, scaled to sr)
+    const revMix = Math.min(0.75, Math.max(0, params.reverbMix ?? 0.26));
+    if (revMix > 0.005) {
+      const scale = sr / 44100;
+      const combLensL = [1557, 1617, 1491, 1422].map((d) => Math.round(d * scale));
+      const combLensR = [1580, 1640, 1514, 1445].map((d) => Math.round(d * scale));
+      const apLens = [556, 441].map((d) => Math.round(d * scale));
+      const fb = 0.80;
+      const damp = 0.34;
+
+      const runChannelReverb = (srcArr, combLens) => {
+        const wet = new Float32Array(totalLen);
+        const combs = combLens.map((n) => ({ buf: new Float32Array(n), idx: 0, filt: 0 }));
+        const aps = apLens.map((n) => ({ buf: new Float32Array(n), idx: 0 }));
+
+        for (let i = 0; i < totalLen; i++) {
+          const inp = srcArr[i] * 0.26;
+          let sum = 0;
+          for (let c = 0; c < combs.length; c++) {
+            const cb = combs[c];
+            const out = cb.buf[cb.idx];
+            cb.filt = out * (1 - damp) + cb.filt * damp;
+            cb.buf[cb.idx] = inp + cb.filt * fb;
+            cb.idx++;
+            if (cb.idx >= cb.buf.length) cb.idx = 0;
+            sum += out;
+          }
+          // 2 series allpass diffusers
+          let y = sum;
+          for (let a = 0; a < aps.length; a++) {
+            const ap = aps[a];
+            const bufOut = ap.buf[ap.idx];
+            const v = y + bufOut * 0.5;
+            ap.buf[ap.idx] = v;
+            y = bufOut - v * 0.5;
+            ap.idx++;
+            if (ap.idx >= ap.buf.length) ap.idx = 0;
+          }
+          wet[i] = y;
+        }
+        return wet;
+      };
+
+      const wetL = runChannelReverb(dry, combLensL);
+      const wetR = runChannelReverb(dry, combLensR);
+      // Warm up reverb tail (cut mud below 180Hz on wet reverb only)
+      applyBiquadInPlace(wetL, sr, 'highpass', 180, 0.707, 0);
+      applyBiquadInPlace(wetR, sr, 'highpass', 180, 0.707, 0);
+
+      for (let i = 0; i < totalLen; i++) {
+        outL[i] += wetL[i] * revMix;
+        outR[i] += wetR[i] * revMix;
+      }
+    }
+
+    // Stage 7: Transparent Soft-Clip Studio Limiter (prevents any harsh digital clipping)
+    for (let i = 0; i < totalLen; i++) {
+      let l = outL[i], r = outR[i];
+      if (Math.abs(l) > 0.85) l = Math.sign(l) * (0.85 + 0.13 * Math.tanh((Math.abs(l) - 0.85) / 0.15));
+      if (Math.abs(r) > 0.85) r = Math.sign(r) * (0.85 + 0.13 * Math.tanh((Math.abs(r) - 0.85) / 0.15));
+      outL[i] = l;
+      outR[i] = r;
+    }
+
+    return createBufferFromPair(audioCtx, outL, outR, sr);
+  }
+
   return {
     NOTE_NAMES,
     separateStemsOffline,
@@ -900,6 +1480,9 @@ window.PureStemDSP = (function () {
     encodeWAV,
     createReverbImpulse,
     generateDemoSong,
-    createBufferFromPair
+    createBufferFromPair,
+    detectLivePitch,
+    analyzeVoiceProfile,
+    renderVocalMaster
   };
 })();

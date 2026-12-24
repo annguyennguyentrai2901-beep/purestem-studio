@@ -15,7 +15,7 @@
   <style>
     html, body { background: #111214; color: #F3F4F6; margin: 0; }
   </style>
-  <link rel="stylesheet" href="./styles.css?v=7" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
   <script type="importmap">
   {
     "imports": {
@@ -57,7 +57,7 @@
         </div>
         <div style="min-width:0;">
           <h1 class="brand-title">PureStem Studio</h1>
-          <div id="header-track-label" class="brand-sub">v4.3 • AI UVR5 + Giải mã MP4/MOV iPhone</div>
+          <div id="header-track-label" class="brand-sub">v5.0 • AI Giọng Hát &amp; Karaoke Live</div>
         </div>
       </div>
 
@@ -364,6 +364,50 @@
             <input id="fader-stereo" class="fader sky" type="range" min="50" max="160" value="100" />
           </div>
         </div>
+
+        <!-- LIVE KARAOKE LYRICS CARD (Synced with Playback & Recording) -->
+        <div id="mixer-lyrics-card" class="panel-card">
+          <div class="panel-head">
+            <h2 class="panel-title">🎤 Lời bài hát Karaoke Live</h2>
+            <span id="lyric-sync-tag" class="tag">Chưa có lời</span>
+          </div>
+
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <input id="lyric-search-input" class="studio-input" type="search" placeholder="Nhập tên bài hát (VD: Cắt Đôi Nỗi Sầu)..." autocomplete="off" />
+            <button id="btn-lyric-search" class="secondary-btn active" type="button">Tìm</button>
+            <button id="btn-lyric-paste-toggle" class="secondary-btn" type="button" title="Dán lời hoặc nhập file LRC">Dán lời</button>
+          </div>
+
+          <div id="lyric-results-list" class="lyric-results"></div>
+
+          <!-- Optional Paste / .lrc Import Box -->
+          <div id="lyric-paste-box" style="display:none;margin-bottom:10px;padding:10px;border-radius:12px;background:var(--bg);border:1px solid var(--border);">
+            <label class="field-label" for="lyric-paste-textarea">Dán lời bài hát (hỗ trợ chuẩn [00:15.20] LRC hoặc văn bản thường)</label>
+            <textarea id="lyric-paste-textarea" class="studio-input" rows="4" style="height:auto;padding:9px 10px;resize:vertical;margin-bottom:8px;" placeholder="[00:17.16] Cắt đôi nỗi sầu...&#10;hoặc dán thẳng từng dòng lời bài hát"></textarea>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button id="btn-lyric-apply-paste" class="secondary-btn active" style="flex:1;" type="button">Áp dụng lời</button>
+              <label for="lrc-file-input" class="secondary-btn" style="cursor:pointer;">Nhập .LRC</label>
+              <input id="lrc-file-input" type="file" accept=".lrc,.txt,text/plain" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none;" />
+            </div>
+          </div>
+
+          <div id="mixer-karaoke-countdown" class="karaoke-countdown"></div>
+          <div id="mixer-karaoke-stage" class="karaoke-stage" aria-label="Lời bài hát chạy live">
+            <div class="karaoke-empty">
+              Chưa có lời bài hát.<br/>
+              <span>Tải nhạc xong app sẽ tự tìm lời khớp giây — hoặc nhập tên bài ở ô trên!</span>
+            </div>
+          </div>
+
+          <div class="lyric-sync-bar">
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button id="btn-lyric-earlier" class="chip-btn" style="padding:5px 9px;font-size:11px;" type="button">◀ Sớm 0.5s</button>
+              <span id="lyric-offset-val" class="mono" style="font-size:11.5px;color:var(--ink-secondary);min-width:44px;text-align:center;">0.0s</span>
+              <button id="btn-lyric-later" class="chip-btn" style="padding:5px 9px;font-size:11px;" type="button">Trễ 0.5s ▶</button>
+            </div>
+            <button type="button" class="secondary-btn active" style="height:32px;font-size:11.5px;padding:0 10px;" data-goto-tab="record">🎤 Sang Thu âm</button>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 3: PITCH & TEMPO -->
@@ -427,29 +471,133 @@
         </div>
       </section>
 
-      <!-- TAB 4: KARAOKE MIC STUDIO -->
-      <section id="tab-record" class="tab-panel" aria-label="Thu âm hát thử lên Beat">
+      <!-- TAB 4: SMART KARAOKE MIC STUDIO (LIVE LYRICS + AUTO AI / MANUAL) -->
+      <section id="tab-record" class="tab-panel" aria-label="Phòng thu Karaoke & Chỉnh giọng AI">
+        <!-- Live Karaoke Teleprompter Card -->
+        <div class="panel-card">
+          <div class="panel-head" style="margin-bottom:6px;">
+            <h2 class="panel-title">🎤 Lời Karaoke chạy trực tiếp</h2>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span id="rec-lyric-tag" class="tag">Chưa có lời</span>
+              <button id="btn-rec-find-lyrics" class="chip-btn" style="padding:3px 8px;font-size:11px;" type="button">Tìm lời</button>
+            </div>
+          </div>
+
+          <div id="rec-karaoke-countdown" class="karaoke-countdown"></div>
+          <div id="rec-karaoke-stage" class="karaoke-stage large" aria-label="Lời bài hát chạy khi thu âm">
+            <div class="karaoke-empty">
+              Chưa có lời bài hát.<br/>
+              <span>Bấm “Tìm lời” để chọn lời khớp giây rồi vừa nhìn chữ vừa hát thu âm!</span>
+            </div>
+          </div>
+
+          <div class="lyric-sync-bar">
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button id="btn-rec-lyric-earlier" class="chip-btn" style="padding:4px 8px;font-size:11px;" type="button">◀ Sớm 0.5s</button>
+              <span id="rec-lyric-offset-val" class="mono" style="font-size:11.5px;color:var(--ink-secondary);min-width:42px;text-align:center;">0.0s</span>
+              <button id="btn-rec-lyric-later" class="chip-btn" style="padding:4px 8px;font-size:11px;" type="button">Trễ 0.5s ▶</button>
+            </div>
+            <span style="font-size:11px;color:var(--ink-muted);">Chạm vào câu hát để tua tới câu đó</span>
+          </div>
+        </div>
+
+        <!-- Smart Voice Studio Card -->
         <div class="panel-card" style="text-align:center;">
           <div class="panel-head" style="text-align:left;">
-            <h2 class="panel-title">Phòng thu Karaoke trên iPhone</h2>
+            <h2 class="panel-title">Phòng thu &amp; Chỉnh giọng AI</h2>
             <span id="rec-state-tag" class="tag">Chưa thu</span>
           </div>
 
-          <p style="margin:0 0 14px;font-size:12.5px;color:var(--ink-secondary);text-align:left;">
-            Đeo tai nghe để thu giọng hát sạch nhất, beat sẽ tự phát song song theo đoạn bạn chọn (kèm giọng dẫn nếu bạn bật ở tab Mixer).
-          </p>
+          <!-- 2-Mode Switch: AUTO AI vs MANUAL -->
+          <div class="mode-switch" role="tablist" style="margin-bottom:12px;">
+            <button id="rec-mode-auto-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">
+              🤖 Tự động AI (Hay ngay)
+            </button>
+            <button id="rec-mode-manual-btn" class="mode-btn" type="button" role="tab" aria-selected="false">
+              🎚 Thủ công (Tự chỉnh)
+            </button>
+          </div>
 
-          <div id="rec-timer" class="mono" style="font-size:28px;font-weight:800;margin-bottom:12px;color:var(--ink);">00:00.0</div>
+          <div id="rec-timer" class="mono" style="font-size:26px;font-weight:800;margin-bottom:10px;color:var(--ink);">00:00.0</div>
 
-          <button id="btn-record-toggle" class="rec-circle" type="button" aria-label="Bắt đầu hoặc dừng thu âm">
-            REC
-          </button>
+          <div style="display:flex;align-items:center;justify-content:center;gap:14px;margin-bottom:6px;">
+            <button id="btn-record-toggle" class="rec-circle" type="button" aria-label="Bắt đầu hoặc dừng thu âm">
+              REC
+            </button>
+          </div>
 
+          <!-- Live Pitch & Mic Meter -->
+          <div class="live-pitch-strip">
+            <span style="color:var(--ink-secondary);font-weight:600;">🎵 Nhận diện trực tiếp</span>
+            <strong id="live-pitch-readout" class="mono" style="color:var(--emerald);">Sẵn sàng thu...</strong>
+          </div>
           <div class="vu-bar-bg" aria-label="Mức âm lượng micro">
             <div id="mic-vu-fill" class="vu-bar-fill"></div>
           </div>
 
-          <div style="text-align:left;margin-top:14px;">
+          <!-- AUTO AI PANE -->
+          <div id="rec-auto-pane" style="text-align:left;margin-top:12px;">
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:10px 11px;font-size:12px;color:var(--ink-secondary);line-height:1.5;">
+              <strong style="color:var(--emerald);display:block;margin-bottom:3px;">✨ Chế độ Tự động AI đang bật</strong>
+              Đeo tai nghe rồi bấm <strong>REC</strong> hát theo lời Karaoke ở trên. Khi dừng, AI sẽ <strong>tự nhận diện chất giọng của bạn</strong> (Trầm/Trung/Cao, độ dày, độ sáng, tạp âm) và tự động cân chỉnh EQ, Nén giọng, Vang Hall, Echo &amp; âm lượng khớp Beat!
+            </div>
+
+            <div style="margin-top:10px;">
+              <div style="font-size:11.5px;color:var(--ink-secondary);font-weight:700;margin-bottom:6px;">Phong cách làm hay giọng tự động:</div>
+              <div class="chip-row">
+                <button class="chip-btn" type="button" data-ai-style="natural">🎵 Tự nhiên</button>
+                <button class="chip-btn active" type="button" data-ai-style="studio">✨ Phòng thu (Chuẩn)</button>
+                <button class="chip-btn" type="button" data-ai-style="stage">🏟 Sân khấu Vang</button>
+              </div>
+            </div>
+
+            <!-- Voice AI Analysis & Mastering Result Card (auto-appears after recording!) -->
+            <div id="voice-ai-profile-card" class="voice-ai-card" style="display:none;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                <strong id="voice-type-label" style="font-size:13.5px;color:#FFFFFF;">Giọng Nam trung</strong>
+                <span id="voice-pitch-badge" class="tag emerald mono">— Hz</span>
+              </div>
+              <div id="voice-traits-text" style="font-size:11.5px;color:var(--ink-secondary);line-height:1.45;">
+                Đang phân tích sắc thái giọng hát...
+              </div>
+
+              <div class="voice-score-grid">
+                <div class="voice-score-box">
+                  <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-secondary);">
+                    <span>Độ ấm</span>
+                    <strong id="score-warmth-val" class="mono" style="color:var(--amber);">—</strong>
+                  </div>
+                  <div class="voice-score-bar"><div id="score-warmth-bar" class="voice-score-fill" style="width:0%;background:var(--amber);"></div></div>
+                </div>
+                <div class="voice-score-box">
+                  <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-secondary);">
+                    <span>Độ sáng</span>
+                    <strong id="score-clarity-val" class="mono" style="color:var(--sky);">—</strong>
+                  </div>
+                  <div class="voice-score-bar"><div id="score-clarity-bar" class="voice-score-fill" style="width:0%;background:var(--sky);"></div></div>
+                </div>
+                <div class="voice-score-box">
+                  <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-secondary);">
+                    <span>Độ đều</span>
+                    <strong id="score-stability-val" class="mono" style="color:var(--emerald);">—</strong>
+                  </div>
+                  <div class="voice-score-bar"><div id="score-stability-bar" class="voice-score-fill" style="width:0%;"></div></div>
+                </div>
+              </div>
+
+              <div style="font-size:11px;color:var(--ink-secondary);font-weight:700;">AI đã tự động chỉnh cho giọng bạn:</div>
+              <div id="voice-tags-row" class="voice-tags-wrap"></div>
+
+              <!-- Instant A/B Compare -->
+              <div class="ab-row">
+                <button id="btn-ab-ai" class="secondary-btn active" style="height:34px;font-size:11.5px;" type="button">✨ Sau AI chỉnh</button>
+                <button id="btn-ab-raw" class="secondary-btn" style="height:34px;font-size:11.5px;" type="button">🎙 Nghe gốc Mic</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- MANUAL PANE (Full Studio Sliders) -->
+          <div id="rec-manual-pane" style="display:none;text-align:left;margin-top:12px;">
             <div style="margin-bottom:10px;">
               <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
                 <span style="color:var(--ink-secondary);font-weight:600;">Âm lượng Giọng hát đã thu</span>
@@ -460,24 +608,58 @@
 
             <div style="margin-bottom:10px;">
               <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
-                <span style="color:var(--ink-secondary);font-weight:600;">Độ vang phòng thu (Hall Reverb)</span>
-                <strong id="val-reverb" class="mono" style="color:var(--sky);">25%</strong>
+                <span style="color:var(--ink-secondary);font-weight:600;">Độ ấm / Dày giọng (Warmth EQ)</span>
+                <strong id="val-vocal-warmth" class="mono" style="color:var(--amber);">+1.5 dB</strong>
               </div>
-              <input id="fader-reverb" class="fader sky" type="range" min="0" max="80" value="25" />
+              <input id="fader-vocal-warmth" class="fader" type="range" min="-4" max="6" step="0.5" value="1.5" />
             </div>
 
-            <div>
+            <div style="margin-bottom:10px;">
               <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
-                <span style="color:var(--ink-secondary);font-weight:600;">Bù độ trễ tai nghe / Bluetooth</span>
-                <strong id="val-mic-offset" class="mono" style="color:var(--amber);">0 ms</strong>
+                <span style="color:var(--ink-secondary);font-weight:600;">Độ sáng / Rõ lời (Presence EQ)</span>
+                <strong id="val-vocal-clarity" class="mono" style="color:var(--sky);">+2.5 dB</strong>
               </div>
-              <input id="fader-mic-offset" class="fader" type="range" min="-200" max="200" step="10" value="0" />
+              <input id="fader-vocal-clarity" class="fader sky" type="range" min="-2" max="6" step="0.5" value="2.5" />
+            </div>
+
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Nén đều giọng (Studio Compressor)</span>
+                <strong id="val-vocal-comp" class="mono" style="color:var(--emerald);">50%</strong>
+              </div>
+              <input id="fader-vocal-comp" class="fader emerald" type="range" min="0" max="100" step="5" value="50" />
+            </div>
+
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Độ vang phòng thu (Hall Reverb)</span>
+                <strong id="val-reverb" class="mono" style="color:var(--sky);">26%</strong>
+              </div>
+              <input id="fader-reverb" class="fader sky" type="range" min="0" max="75" value="26" />
+            </div>
+
+            <div style="margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+                <span style="color:var(--ink-secondary);font-weight:600;">Độ ngân nhẹ (Echo Delay)</span>
+                <strong id="val-vocal-delay" class="mono" style="color:var(--amber);">8%</strong>
+              </div>
+              <input id="fader-vocal-delay" class="fader" type="range" min="0" max="35" value="8" />
             </div>
           </div>
 
+          <!-- Shared Bluetooth Latency Offset -->
+          <div style="text-align:left;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px;">
+              <span style="color:var(--ink-secondary);font-weight:600;">Bù độ trễ tai nghe / Bluetooth</span>
+              <strong id="val-mic-offset" class="mono" style="color:var(--amber);">0 ms</strong>
+            </div>
+            <input id="fader-mic-offset" class="fader" type="range" min="-200" max="200" step="10" value="0" />
+          </div>
+
           <div style="display:flex;gap:8px;margin-top:14px;">
-            <button id="btn-preview-rec" class="secondary-btn" style="flex:1;" type="button" disabled>▶ Nghe lại với Beat</button>
-            <button id="btn-clear-rec" class="danger-btn" type="button" disabled>Xóa bản thu</button>
+            <button id="btn-preview-rec" class="secondary-btn active" style="flex:1;" type="button" disabled>▶ Nghe lại với Beat</button>
+            <button id="btn-export-rec" class="secondary-btn" type="button" disabled>💾 Xuất WAV</button>
+            <button id="btn-clear-rec" class="danger-btn" type="button" disabled>Xóa</button>
           </div>
         </div>
       </section>
@@ -591,8 +773,9 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="./browser-ai.js?v=7"></script>
-  <script src="./dsp-engine.js?v=7"></script>
-  <script src="./app.js?v=7"></script>
+  <script src="./browser-ai.js?v=8"></script>
+  <script src="./dsp-engine.js?v=8"></script>
+  <script src="./karaoke-studio.js?v=8"></script>
+  <script src="./app.js?v=8"></script>
 </body>
 </html>

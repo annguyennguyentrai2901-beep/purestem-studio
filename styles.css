@@ -782,3 +782,239 @@ input[type="range"].fader.sky::-webkit-slider-thumb { border-color: var(--sky); 
   white-space: pre;
   margin: 8px 0;
 }
+
+/* ============================================================
+ * LIVE KARAOKE LYRICS STAGE & SYNC CONTROLS
+ * ============================================================ */
+.karaoke-countdown {
+  min-height: 18px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--emerald);
+  text-align: center;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+
+.karaoke-stage {
+  position: relative;
+  height: 204px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  background: radial-gradient(ellipse at 50% 42%, rgba(229, 154, 56, 0.10) 0%, #0D0E11 72%);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 46px 12px 72px;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+}
+
+.karaoke-stage::-webkit-scrollbar {
+  display: none;
+}
+
+.karaoke-stage.large {
+  height: 224px;
+}
+
+.karaoke-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.karaoke-line {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 7px 10px 8px;
+  border-radius: 11px;
+  color: var(--ink-muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  transition: transform 0.22s ease, color 0.2s ease, background 0.2s ease, opacity 0.2s ease;
+  opacity: 0.52;
+  position: relative;
+  overflow: hidden;
+}
+
+.karaoke-line.past {
+  opacity: 0.34;
+}
+
+.karaoke-line.upcoming {
+  opacity: 0.78;
+  color: var(--ink-secondary);
+}
+
+.karaoke-line.active {
+  opacity: 1;
+  color: #FFFFFF;
+  font-size: 16.5px;
+  font-weight: 800;
+  background: rgba(229, 154, 56, 0.14);
+  border: 1px solid rgba(229, 154, 56, 0.36);
+  box-shadow: 0 4px 18px rgba(229, 154, 56, 0.14);
+  transform: scale(1.015);
+}
+
+.karaoke-line-text {
+  position: relative;
+  z-index: 2;
+}
+
+.karaoke-sweep-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 0%;
+  background: linear-gradient(90deg, var(--amber), #FFD27D);
+  border-radius: 99px;
+  transition: width 0.08s linear;
+}
+
+.karaoke-empty {
+  text-align: center;
+  padding: 26px 10px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.55;
+}
+
+.karaoke-empty span {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.lyric-sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 9px;
+  flex-wrap: wrap;
+}
+
+.lyric-results {
+  margin-top: 8px;
+  max-height: 175px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: #0F1013;
+  display: none;
+}
+
+.lyric-results.open {
+  display: block;
+}
+
+.lyric-result-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lyric-result-item:last-child {
+  border-bottom: none;
+}
+
+.lyric-result-item:active {
+  background: var(--surface-2);
+  transform: none;
+}
+
+/* ============================================================
+ * SMART VOICE AI STUDIO (AUTO / MANUAL RECORDING)
+ * ============================================================ */
+.live-pitch-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0 6px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.voice-ai-card {
+  text-align: left;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: linear-gradient(155deg, rgba(46, 196, 134, 0.10) 0%, #14171D 65%);
+  border: 1px solid rgba(46, 196, 134, 0.35);
+}
+
+.voice-score-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.voice-score-box {
+  background: rgba(17, 18, 20, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 8px;
+}
+
+.voice-score-bar {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  overflow: hidden;
+  margin-top: 5px;
+}
+
+.voice-score-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--emerald);
+  transition: width 0.35s ease;
+}
+
+.voice-tags-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.voice-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--emerald-soft);
+  color: var(--emerald);
+  border: 1px solid rgba(46, 196, 134, 0.28);
+}
+
+.ab-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+
