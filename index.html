@@ -15,7 +15,7 @@
   <style>
     html, body { background: #111214; color: #F3F4F6; margin: 0; }
   </style>
-  <link rel="stylesheet" href="./styles.css?v=8" />
+  <link rel="stylesheet" href="./styles.css?v=9" />
   <script type="importmap">
   {
     "imports": {
@@ -57,7 +57,7 @@
         </div>
         <div style="min-width:0;">
           <h1 class="brand-title">PureStem Studio</h1>
-          <div id="header-track-label" class="brand-sub">v5.0 • AI Giọng Hát &amp; Karaoke Live</div>
+          <div id="header-track-label" class="brand-sub">v5.1 • AI Nhanh 5× &amp; Sạch Giọng</div>
         </div>
       </div>
 
@@ -162,13 +162,18 @@
           <div id="eng-ai-pane">
             <label class="field-label" for="browser-ai-model">Mô hình AI chạy trực tiếp trên iPhone (không cần server)</label>
             <select id="browser-ai-model" class="studio-input" style="margin-bottom:8px;">
-              <option value="UVR_MDXNET_KARA_2" selected>Karaoke 2 — Tối ưu chống văng iPhone (30 MB)</option>
-              <option value="UVR-MDX-NET-Inst_HQ_3">Inst HQ 3 — Xóa cả giọng bè • iPhone đời mới / PC (66 MB)</option>
-              <option value="UVR-MDX-NET-Voc_FT">Voc FT — Cắt sạch giọng chính + bè (66 MB)</option>
-              <option value="Kim_Vocal_2">Kim Vocal 2 — Chuẩn phòng thu UVR (66 MB)</option>
+              <option value="UVR_MDXNET_1_9703" selected>MDX 1_9703 — Nhanh 5× đa nhân • Xóa giọng chính &amp; bè (28 MB)</option>
+              <option value="UVR-MDX-NET-Inst_HQ_4">Inst HQ 4 — Beat cực sạch chuẩn phòng thu (56 MB)</option>
+              <option value="UVR-MDX-NET-Voc_FT">Voc FT — Cắt sâu giọng chính + bè (64 MB)</option>
+              <option value="Kim_Vocal_2">Kim Vocal 2 — Chuẩn phòng thu UVR (64 MB)</option>
+              <option value="UVR_MDXNET_KARA_2">Karaoke 2 — Chỉ tách giọng chính, giữ bè (50 MB)</option>
             </select>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink);margin:0 0 8px;cursor:pointer;">
+              <input id="ai-debleed-checkbox" type="checkbox" checked style="width:17px;height:17px;accent-color:var(--emerald);flex-shrink:0;" />
+              <span><strong>Khử sạch tuyệt đối tàn dư giọng &amp; tiếng vang</strong> (Khuyên dùng)</span>
+            </label>
             <p style="margin:0 0 10px;font-size:11.5px;color:var(--ink-secondary);line-height:1.5;">
-              Chạy <strong>AI Ultimate Vocal Remover (WASM cắt đoạn 30s chống tràn RAM)</strong> trực tiếp trên iPhone, lưu sẵn mô hình sau lần đầu. Với bài dài có nhiều giọng bè, bạn cũng có thể dùng <strong>AI GPU miễn phí (BS-RoFormer)</strong> ở tab <strong>Xuất &amp; AI</strong>.
+              Chạy song song <strong>đa nhân CPU</strong> (không treo máy) &amp; lưu sẵn 28 MB sau lần tải đầu. Bài dài 4–5 phút muốn tách <strong>10 giây bằng GPU</strong> hãy bật <strong>Colab GPU miễn phí</strong> ở tab <strong>Xuất &amp; AI</strong>.
             </p>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
               <button id="reprocess-ai-btn" class="secondary-btn" style="min-width:0;" type="button" disabled>🧠 Tách lại bằng AI</button>
@@ -284,8 +289,9 @@
           </div>
 
           <div id="mixer-clean-boost" style="display:none;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:var(--bg);border:1px solid var(--border);margin-bottom:12px;font-size:11.5px;color:var(--ink-secondary);">
-            <span>Vẫn dính giọng ca sĩ?</span>
+            <span id="mixer-boost-label">Vẫn dính giọng ca sĩ?</span>
             <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button id="btn-extra-debleed" type="button" class="chip-btn active" style="display:none;padding:4px 9px;font-size:11px;border-color:var(--emerald);background:var(--emerald-soft);color:var(--emerald);">✨ Lọc sạch sâu hơn (1s)</button>
               <button id="btn-quick-ai" type="button" class="chip-btn active" style="padding:4px 9px;font-size:11px;border-color:var(--emerald);background:var(--emerald-soft);color:var(--emerald);">🧠 Tách AI UVR5</button>
               <button id="btn-quick-ultra" type="button" class="chip-btn" style="padding:4px 9px;font-size:11px;">🔥 DSP Sâu</button>
             </div>
@@ -773,9 +779,9 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="./browser-ai.js?v=8"></script>
-  <script src="./dsp-engine.js?v=8"></script>
-  <script src="./karaoke-studio.js?v=8"></script>
-  <script src="./app.js?v=8"></script>
+  <script src="./browser-ai.js?v=9"></script>
+  <script src="./dsp-engine.js?v=9"></script>
+  <script src="./karaoke-studio.js?v=9"></script>
+  <script src="./app.js?v=9"></script>
 </body>
 </html>

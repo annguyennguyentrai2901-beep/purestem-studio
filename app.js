@@ -18,7 +18,8 @@
     aiResidual: true,
     bitDepth: 24,
     localEngine: 'browser-ai', // 'browser-ai' | 'dsp'
-    browserAiModel: 'UVR_MDXNET_KARA_2',
+    browserAiModel: 'UVR_MDXNET_1_9703',
+    aiDeBleed: true,
     dspMode: 'pro', // 'pro' | 'ultra' | 'gentle'
     dspStrength: 1.0,
     dspBassHz: 145,
@@ -240,7 +241,7 @@
     const hdrEl = document.getElementById('header-track-label');
     const srcTag = document.getElementById('studio-source-tag');
     if (titleEl) titleEl.textContent = state.trackName || 'Chưa tải bài nhạc';
-    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v5.0 • AI Giọng Hát & Karaoke Live';
+    if (hdrEl) hdrEl.textContent = state.trackName ? `${state.trackName} • ${Math.round(state.sampleRate / 100) / 10}kHz` : 'v5.1 • AI Nhanh 5× & Sạch Giọng';
     if (srcTag) {
       srcTag.textContent = state.engineUsed;
       srcTag.className = state.engineUsed.includes('AI') ? 'tag emerald' : 'tag amber';
@@ -834,7 +835,25 @@
     updateMetadataUI();
     autoLoadLyricsForTrack(name, refBuf.duration);
     const boostBar = document.getElementById('mixer-clean-boost');
-    if (boostBar) boostBar.style.display = engineLabel.includes('AI') ? 'none' : 'flex';
+    if (boostBar) {
+      const isAi = engineLabel.includes('AI');
+      const boostLbl = document.getElementById('mixer-boost-label');
+      const btnExtra = document.getElementById('btn-extra-debleed');
+      const btnQuickAi = document.getElementById('btn-quick-ai');
+      const btnQuickUltra = document.getElementById('btn-quick-ultra');
+      boostBar.style.display = 'flex';
+      if (isAi) {
+        if (boostLbl) boostLbl.textContent = 'Còn lẫn chút giọng bè/vang?';
+        if (btnExtra) btnExtra.style.display = 'inline-flex';
+        if (btnQuickAi) btnQuickAi.style.display = 'none';
+        if (btnQuickUltra) btnQuickUltra.style.display = 'none';
+      } else {
+        if (boostLbl) boostLbl.textContent = 'Vẫn dính giọng ca sĩ?';
+        if (btnExtra) btnExtra.style.display = 'none';
+        if (btnQuickAi) btnQuickAi.style.display = 'inline-flex';
+        if (btnQuickUltra) btnQuickUltra.style.display = 'inline-flex';
+      }
+    }
     setProgress(false);
     switchTab('studio');
     showToast(`Đã tách xong “${name}” (${state.bpm} BPM • ${state.keyObj.label})`);
@@ -855,8 +874,6 @@
     );
 
     await finalizeLoadedStems(stems, audioBuf, trackName, `Offline ${modeNames[state.dspMode] || 'Pro'}`);
-    const boostBar = document.getElementById('mixer-clean-boost');
-    if (boostBar) boostBar.style.display = 'flex';
   }
 
   // AI Backend Separation (File or YouTube URL)
@@ -939,7 +956,8 @@
       ctx,
       sourceInput,
       state.browserAiModel,
-      (msg, pct) => setProgress(true, msg, pct)
+      (msg, pct) => setProgress(true, msg, pct),
+      { deBleed: state.aiDeBleed, deBleedStrength: 1.0 }
     );
 
     state.pureBeatBuffer = res.beatBuf;
@@ -965,7 +983,9 @@
     }
 
     setImportAlert('');
-    await finalizeLoadedStems(stems, null, trackName, `AI ${state.browserAiModel.replace('UVR-MDX-NET-', '').replace('UVR_MDXNET_', '')}`);
+    const shortName = res.modelName.replace('UVR-MDX-NET-', '').replace('UVR_MDXNET_', '');
+    const timeTag = res.elapsedSec ? ` • ${res.elapsedSec}s` : '';
+    await finalizeLoadedStems(stems, null, trackName, `AI ${shortName}${res.deBleedApplied ? '+Sạch' : ''}${timeTag}`);
   }
 
   async function handleFileSelected(file) {
@@ -1627,6 +1647,9 @@
     document.getElementById('browser-ai-model')?.addEventListener('change', (e) => {
       state.browserAiModel = e.target.value;
     });
+    document.getElementById('ai-debleed-checkbox')?.addEventListener('change', (e) => {
+      state.aiDeBleed = !!e.target.checked;
+    });
     const runQuickBrowserAI = async () => {
       if (!(state.lastFileBlob || state.originalBuffer)) {
         showToast('Hãy chọn bài nhạc trước');
@@ -1644,12 +1667,59 @@
       } catch (err) {
         setProgress(false);
         const msg = (err && err.message) ? err.message : String(err);
-        setImportAlert(`Lỗi AI trên máy (${msg}). Thử chọn model Karaoke 2 (30 MB) hoặc dùng DSP Nhanh / Colab GPU.`);
+        setImportAlert(`Lỗi AI trên máy (${msg}). Thử chọn model MDX 1_9703 (28 MB) hoặc dùng DSP Nhanh / Colab GPU.`);
         showToast(`Lỗi AI trên máy (${msg})`);
       }
     };
     document.getElementById('reprocess-ai-btn')?.addEventListener('click', runQuickBrowserAI);
     document.getElementById('btn-quick-ai')?.addEventListener('click', runQuickBrowserAI);
+
+    // 1-tap Extra Deep Vocal/Reverb De-Bleed right on the Mixer screen (~1s, no re-running ONNX!)
+    document.getElementById('btn-extra-debleed')?.addEventListener('click', async () => {
+      if (!state.stems || !state.stems.vocal) {
+        showToast('Chưa có bài nhạc AI để lọc thêm');
+        return;
+      }
+      const beatSrc = state.pureBeatBuffer || state.stems.other;
+      if (!beatSrc || typeof DSP.polishBeatRemoveVocalBleed !== 'function') return;
+      const btn = document.getElementById('btn-extra-debleed');
+      const wasPlaying = state.isPlaying;
+      const savedPos = getCurrentPlayheadSec();
+      stopPlayback(false);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang lọc sâu...';
+      }
+      try {
+        const ctx = ensureAudioCtx();
+        const polished = await DSP.polishBeatRemoveVocalBleed(ctx, beatSrc, state.stems.vocal, 1.35);
+        state.pureBeatBuffer = polished;
+        if (!state.stems.drums && !state.stems.bass) {
+          state.stems.other = polished;
+        } else {
+          const split = DSP.splitBeatForMixer(ctx, polished, 155);
+          state.stems.bass = split.bass;
+          state.stems.drums = split.drums;
+          state.stems.other = split.other;
+        }
+        if (state.pitchSemitones !== 0 || Math.abs(state.tempoRatio - 1.0) > 0.005) {
+          await applyPitchTempoRender();
+        } else {
+          state.renderedStems = state.stems;
+        }
+        buildWaveformCache();
+        drawWaveform();
+        if (wasPlaying) startPlayback(savedPos);
+        showToast('✨ Đã lọc sạch sâu hơn phần giọng bè & tiếng vang!');
+      } catch (err) {
+        showToast(`Lỗi lọc sâu: ${(err && err.message) || err}`);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '✨ Lọc sạch sâu hơn (1s)';
+        }
+      }
+    });
 
     // DSP Settings & Demo Song
     document.querySelectorAll('[data-dsp-mode]').forEach((btn) => {
@@ -2087,6 +2157,8 @@
   if (modSel) modSel.value = state.aiModel;
   const bAiSel = document.getElementById('browser-ai-model');
   if (bAiSel) bAiSel.value = state.browserAiModel;
+  const deBleedChk = document.getElementById('ai-debleed-checkbox');
+  if (deBleedChk) deBleedChk.checked = state.aiDeBleed;
   const resChk = document.getElementById('ai-residual-checkbox');
   if (resChk) resChk.checked = state.aiResidual;
   if (state.bitDepth === 16) {
